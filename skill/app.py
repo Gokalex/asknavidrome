@@ -1,12 +1,14 @@
 from datetime import datetime
 from flask import Flask, render_template
+from flask.wrappers import Response as FlaskResponse
 import logging
 from multiprocessing import Process
 from multiprocessing.managers import BaseManager
 import os
 import random
+import re
 import sys
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Union
 
 from ask_sdk_core.skill import CustomSkill
 from ask_sdk_core.skill_builder import SkillBuilder
@@ -20,7 +22,10 @@ from flask_ask_sdk.skill_adapter import SkillAdapter
 import asknavidrome.subsonic_api as api
 import asknavidrome.media_queue as queue
 import asknavidrome.controller as controller
+from asknavidrome.track import Track
 import asknavidrome.strings as strings
+import asknavidrome.stream_proxy as stream_proxy
+from werkzeug.serving import WSGIRequestHandler
 
 # Setup Logging
 logger = logging.getLogger()  # Create logger
@@ -29,9 +34,37 @@ logger.setLevel(level)  # Set logger log level
 
 log_formatter = logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 
+
+class RedactCredentials(logging.Filter):
+    """Hide Subsonic credentials and link signatures in logged URLs
+
+    Access logs and HTTP client debug logs print full URLs, including the query string.
+    """
+
+    pattern = re.compile(r'([?&](?:t|s|p|sig)=)[^&\s"\']*')
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            message = record.getMessage()
+        except Exception:
+            # The handler would print msg and args unredacted when it reports the broken call
+            message = f'{record.msg} {record.args!r}'
+            record.args = None
+            record.msg = message
+
+        redacted = self.pattern.sub(r'\1[redacted]', message)
+
+        if redacted != message:
+            record.msg = redacted
+            record.args = None
+
+        return True
+
+
 handler = logging.StreamHandler(sys.stdout)
 handler.setLevel(level)
 handler.setFormatter(log_formatter)
+handler.addFilter(RedactCredentials())
 
 logger.addHandler(handler)
 
@@ -46,6 +79,12 @@ REQUIRED_SETTINGS = (
     ('NAVI_API_VER', 'The Navidrome API version'),
 )
 
+#: Settings that must be whole numbers, with their allowed range
+NUMERIC_SETTINGS = {
+    'NAVI_SONG_COUNT': (1, 10000),
+    'NAVI_PORT': (1, 65535),
+}
+
 # Set by create_app() when the web service starts
 connection = None
 play_queue = None
@@ -59,13 +98,14 @@ navidrome_log_level = 0
 backgroundProcess = None
 
 
-def load_config(environ: Mapping[str, str] = os.environ) -> 'dict[str, str]':
+def load_config(environ: Mapping[str, str] = os.environ) -> 'dict[str, Union[str, int]]':
     """Read the required settings from the environment
 
     :param environ: The environment to read, defaults to os.environ
-    :return: A dictionary of setting names and values
+    :return: A dictionary of setting names and values, numeric settings are converted to int
     :rtype: dict
     :raises NameError: If a required setting is missing
+    :raises ValueError: If a numeric setting is not a whole number in its allowed range
     """
 
     config = {}
@@ -76,6 +116,15 @@ def load_config(environ: Mapping[str, str] = os.environ) -> 'dict[str, str]':
             raise NameError(name)
 
         config[name] = environ[name]
+
+        if name in NUMERIC_SETTINGS:
+            low, high = NUMERIC_SETTINGS[name]
+            value = config[name].strip()
+
+            if not (value.isascii() and value.isdigit() and low <= int(value) <= high):
+                raise ValueError(f'{name} must be a whole number from {low} to {high}, got {config[name]!r}')
+
+            config[name] = int(value)
 
         if name == 'NAVI_PASS':
             logger.info(f'{description} is set')
@@ -211,14 +260,7 @@ class NaviSonicPlayMusicByArtist(AbstractRequestHandler):
         return is_intent_name('NaviSonicPlayMusicByArtist')(handler_input)
 
     def handle(self, handler_input: HandlerInput) -> Response:
-        global backgroundProcess
         logger.debug('In NaviSonicPlayMusicByArtist')
-
-        # Check if a background process is already running, if it is then terminate the process
-        # in favour of the new process.
-        if backgroundProcess is not None:
-            backgroundProcess.terminate()
-            backgroundProcess.join()
 
         # Get the requested artist
         artist = get_slot_value_v2(handler_input, 'artist')
@@ -238,11 +280,14 @@ class NaviSonicPlayMusicByArtist(AbstractRequestHandler):
 
             # Build a list of songs to play
             song_id_list = connection.build_song_list_from_albums(artist_album_lookup, min_song_count)
-            play_queue.clear()
 
-            controller.enqueue_songs(connection, play_queue, [song_id_list[0], song_id_list[1]])  # When generating the playlist return the first two tracks.
-            backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
-            backgroundProcess.start()  # Start the additional thread
+            if not song_id_list:
+                text = get_speech(handler_input, 'artist_not_found', artist=artist.value)
+                handler_input.response_builder.speak(text).ask(text)
+
+                return handler_input.response_builder.response
+
+            replace_queue(song_id_list)
 
             speech = get_speech(handler_input, 'playing_artist', artist=artist.value)
             logger.info(speech)
@@ -253,7 +298,7 @@ class NaviSonicPlayMusicByArtist(AbstractRequestHandler):
 
             play_queue.shuffle()
             track_details = play_queue.get_next_track()
-            return controller.start_playback('play', speech, card, track_details, handler_input)
+            return play_track('play', speech, card, track_details, handler_input)
 
 
 class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
@@ -266,14 +311,7 @@ class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
         return is_intent_name('NaviSonicPlayAlbumByArtist')(handler_input)
 
     def handle(self, handler_input: HandlerInput) -> Response:
-        global backgroundProcess
         logger.debug('In NaviSonicPlayAlbumByArtist')
-
-        # Check if a background process is already running, if it is then terminate the process
-        # in favour of the new process.
-        if backgroundProcess is not None:
-            backgroundProcess.terminate()
-            backgroundProcess.join()
 
         # Get variables from intent
         artist = get_slot_value_v2(handler_input, 'artist')
@@ -297,22 +335,17 @@ class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
 
                 # Search the list of dictionaries for the requested album
                 # Strings are all converted to lower case to minimise matching errors
-                result = [album_result for album_result in artist_album_lookup if album_result.get('name').lower() == album.value.lower()]
+                result = [album_result for album_result in artist_album_lookup if (album_result.get('name') or '').lower() == album.value.lower()]
 
-                if not result:
+                song_id_list = connection.build_song_list_from_albums(result, -1) if result else []
+
+                if not song_id_list:
                     text = get_speech(handler_input, 'album_by_artist_not_found', album=album.value, artist=artist.value)
                     handler_input.response_builder.speak(text).ask(text)
 
                     return handler_input.response_builder.response
 
-                # At this point we have found an album that matches
-                song_id_list = connection.build_song_list_from_albums(result, -1)
-                play_queue.clear()
-
-                # Work around the Amazon / Alexa 8 second timeout.
-                controller.enqueue_songs(connection, play_queue, [song_id_list[0], song_id_list[1]])  # When generating the playlist return the first two tracks.
-                backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
-                backgroundProcess.start()  # Start the additional thread
+                replace_queue(song_id_list)
 
                 speech = get_speech(handler_input, 'playing_album_by_artist', album=album.value, artist=artist.value)
                 logger.info(speech)
@@ -321,28 +354,23 @@ class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
                         }
                 track_details = play_queue.get_next_track()
 
-                return controller.start_playback('play', speech, card, track_details, handler_input)
+                return play_track('play', speech, card, track_details, handler_input)
 
         elif artist is None and album:
             # Play album method
             logger.debug(f'Searching for the album {album.value}')
 
             result = connection.search_album(album.value)
+            song_id_list = connection.build_song_list_from_albums(result, -1) if result else []
 
-            if result is None:
+            if not song_id_list:
                 text = get_speech(handler_input, 'album_not_found', album=album.value)
                 handler_input.response_builder.speak(text).ask(text)
 
                 return handler_input.response_builder.response
 
             else:
-                song_id_list = connection.build_song_list_from_albums(result, -1)
-                play_queue.clear()
-
-                # Work around the Amazon / Alexa 8 second timeout.
-                controller.enqueue_songs(connection, play_queue, [song_id_list[0], song_id_list[1]])  # When generating the playlist return the first two tracks.
-                backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
-                backgroundProcess.start()  # Start the additional thread
+                replace_queue(song_id_list)
 
                 speech = get_speech(handler_input, 'playing_album', album=album.value)
                 logger.info(speech)
@@ -351,7 +379,7 @@ class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
                         }
                 track_details = play_queue.get_next_track()
 
-                return controller.start_playback('play', speech, card, track_details, handler_input)
+                return play_track('play', speech, card, track_details, handler_input)
 
 
 class NaviSonicPlaySongByArtist(AbstractRequestHandler):
@@ -389,7 +417,7 @@ class NaviSonicPlaySongByArtist(AbstractRequestHandler):
             song_list = connection.search_song(song.value)
 
             # Search for song by given artist.
-            song_dets = [item.get('id') for item in song_list if item.get('artistId') == artist_id]
+            song_dets = [item.get('id') for item in song_list or [] if item.get('artistId') == artist_id]
 
             if not song_dets:
                 text = get_speech(handler_input, 'song_not_found', song=song.value, artist=artist.value)
@@ -397,8 +425,7 @@ class NaviSonicPlaySongByArtist(AbstractRequestHandler):
 
                 return handler_input.response_builder.response
 
-            play_queue.clear()
-            controller.enqueue_songs(connection, play_queue, song_dets)
+            replace_queue(song_dets)
 
             speech = get_speech(handler_input, 'playing_song', song=song.value, artist=artist.value)
             logger.info(speech)
@@ -407,7 +434,7 @@ class NaviSonicPlaySongByArtist(AbstractRequestHandler):
                     }
             track_details = play_queue.get_next_track()
 
-            return controller.start_playback('play', speech, card, track_details, handler_input)
+            return play_track('play', speech, card, track_details, handler_input)
 
 
 class NaviSonicPlayPlaylist(AbstractRequestHandler):
@@ -420,35 +447,23 @@ class NaviSonicPlayPlaylist(AbstractRequestHandler):
         return is_intent_name('NaviSonicPlayPlaylist')(handler_input)
 
     def handle(self, handler_input: HandlerInput) -> Response:
-        global backgroundProcess
         logger.debug('In NaviSonicPlayPlaylist')
-
-        # Check if a background process is already running, if it is then terminate the process
-        # in favour of the new process.
-        if backgroundProcess is not None:
-            backgroundProcess.terminate()
-            backgroundProcess.join()
 
         # Get the requested playlist
         playlist = get_slot_value_v2(handler_input, 'playlist')
 
         # Search for a playlist
         playlist_id = connection.search_playlist(playlist.value)
+        song_id_list = connection.build_song_list_from_playlist(playlist_id) if playlist_id is not None else []
 
-        if playlist_id is None:
+        if not song_id_list:
             text = get_speech(handler_input, 'playlist_not_found', playlist=playlist.value)
             handler_input.response_builder.speak(text).ask(text)
 
             return handler_input.response_builder.response
 
         else:
-            song_id_list = connection.build_song_list_from_playlist(playlist_id)
-            play_queue.clear()
-
-            # Work around the Amazon / Alexa 8 second timeout.
-            controller.enqueue_songs(connection, play_queue, [song_id_list[0], song_id_list[1]])  # When generating the playlist return the first two tracks.
-            backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
-            backgroundProcess.start()  # Start the additional thread
+            replace_queue(song_id_list)
 
             speech = get_speech(handler_input, 'playing_playlist', playlist=playlist.value)
             logger.info(speech)
@@ -457,7 +472,7 @@ class NaviSonicPlayPlaylist(AbstractRequestHandler):
                     }
             track_details = play_queue.get_next_track()
 
-            return controller.start_playback('play', speech, card, track_details, handler_input)
+            return play_track('play', speech, card, track_details, handler_input)
 
 
 class NaviSonicPlayMusicByGenre(AbstractRequestHandler):
@@ -470,14 +485,7 @@ class NaviSonicPlayMusicByGenre(AbstractRequestHandler):
         return is_intent_name('NaviSonicPlayMusicByGenre')(handler_input)
 
     def handle(self, handler_input: HandlerInput) -> Response:
-        global backgroundProcess
         logger.debug('In NaviSonicPlayMusicByGenre')
-
-        # Check if a background process is already running, if it is then terminate the process
-        # in favour of the new process.
-        if backgroundProcess is not None:
-            backgroundProcess.terminate()
-            backgroundProcess.join()
 
         # Get the requested genre
         genre = get_slot_value_v2(handler_input, 'genre')
@@ -492,12 +500,7 @@ class NaviSonicPlayMusicByGenre(AbstractRequestHandler):
 
         else:
             random.shuffle(song_id_list)
-            play_queue.clear()
-
-            # Work around the Amazon / Alexa 8 second timeout.
-            controller.enqueue_songs(connection, play_queue, [song_id_list[0], song_id_list[1]])  # When generating the playlist return the first two tracks.
-            backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
-            backgroundProcess.start()  # Start the additional thread
+            replace_queue(song_id_list)
 
             speech = get_speech(handler_input, 'playing_genre', genre=genre.value)
             logger.info(speech)
@@ -506,7 +509,7 @@ class NaviSonicPlayMusicByGenre(AbstractRequestHandler):
                     }
             track_details = play_queue.get_next_track()
 
-            return controller.start_playback('play', speech, card, track_details, handler_input)
+            return play_track('play', speech, card, track_details, handler_input)
 
 
 class NaviSonicPlayMusicRandom(AbstractRequestHandler):
@@ -519,14 +522,7 @@ class NaviSonicPlayMusicRandom(AbstractRequestHandler):
         return is_intent_name('NaviSonicPlayMusicRandom')(handler_input)
 
     def handle(self, handler_input: HandlerInput) -> Response:
-        global backgroundProcess
         logger.debug('In NaviSonicPlayMusicRandom')
-
-        # Check if a background process is already running, if it is then terminate the process
-        # in favour of the new process.
-        if backgroundProcess is not None:
-            backgroundProcess.terminate()
-            backgroundProcess.join()
 
         song_id_list = connection.build_random_song_list(min_song_count)
 
@@ -538,12 +534,7 @@ class NaviSonicPlayMusicRandom(AbstractRequestHandler):
 
         else:
             random.shuffle(song_id_list)
-            play_queue.clear()
-
-            # Work around the Amazon / Alexa 8 second timeout.
-            controller.enqueue_songs(connection, play_queue, [song_id_list[0], song_id_list[1]])  # When generating the playlist return the first two tracks.
-            backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
-            backgroundProcess.start()  # Start the additional thread
+            replace_queue(song_id_list)
 
             speech = get_speech(handler_input, 'playing_random')
             logger.info(speech)
@@ -552,7 +543,7 @@ class NaviSonicPlayMusicRandom(AbstractRequestHandler):
                     }
             track_details = play_queue.get_next_track()
 
-            return controller.start_playback('play', speech, card, track_details, handler_input)
+            return play_track('play', speech, card, track_details, handler_input)
 
 
 class NaviSonicPlayFavouriteSongs(AbstractRequestHandler):
@@ -565,14 +556,7 @@ class NaviSonicPlayFavouriteSongs(AbstractRequestHandler):
         return is_intent_name('NaviSonicPlayFavouriteSongs')(handler_input)
 
     def handle(self, handler_input: HandlerInput) -> Response:
-        global backgroundProcess
         logger.debug('In NaviSonicPlayFavouriteSongs')
-
-        # Check if a background process is already running, if it is then terminate the process
-        # in favour of the new process.
-        if backgroundProcess is not None:
-            backgroundProcess.terminate()
-            backgroundProcess.join()
 
         song_id_list = connection.build_song_list_from_favourites()
 
@@ -584,12 +568,7 @@ class NaviSonicPlayFavouriteSongs(AbstractRequestHandler):
 
         else:
             random.shuffle(song_id_list)
-            play_queue.clear()
-
-            # Work around the Amazon / Alexa 8 second timeout.
-            controller.enqueue_songs(connection, play_queue, [song_id_list[0], song_id_list[1]])  # When generating the playlist return the first two tracks.
-            backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
-            backgroundProcess.start()  # Start the additional thread
+            replace_queue(song_id_list)
 
             speech = get_speech(handler_input, 'playing_favourites')
             logger.info(speech)
@@ -598,7 +577,7 @@ class NaviSonicPlayFavouriteSongs(AbstractRequestHandler):
                     }
             track_details = play_queue.get_next_track()
 
-            return controller.start_playback('play', speech, card, track_details, handler_input)
+            return play_track('play', speech, card, track_details, handler_input)
 
 
 class NaviSonicRandomiseQueue(AbstractRequestHandler):
@@ -739,7 +718,7 @@ class PlaybackNearlyFinishedHandler(AbstractRequestHandler):
         logger.info('Queuing next track...')
         track_details = play_queue.enqueue_next_track()
 
-        return controller.start_playback('continue', None, None, track_details, handler_input)
+        return play_track('continue', None, None, track_details, handler_input)
 
 
 class PlaybackFinishedHandler(AbstractRequestHandler):
@@ -802,14 +781,14 @@ class ResumePlaybackHandler(AbstractRequestHandler):
             logger.info('Resuming ' + str(current_track.title))
             logger.info('Offset ' + str(current_track.offset))
 
-            return controller.start_playback('play', None, None, current_track, handler_input)
+            return play_track('play', None, None, current_track, handler_input)
 
         elif play_queue.get_queue_count() > 0 and current_track.offset == 0:
             # No paused tracks but tracks in queue
             logger.info('Resuming - There was no paused track, getting next track from queue')
             track_details = play_queue.get_next_track()
 
-            return controller.start_playback('play', None, None, track_details, handler_input)
+            return play_track('play', None, None, track_details, handler_input)
 
 
 class NextPlaybackHandler(AbstractRequestHandler):
@@ -827,7 +806,7 @@ class NextPlaybackHandler(AbstractRequestHandler):
         # Set the offset to 0 as we are skipping we want to start at the beginning
         track_details.offset = 0
 
-        return controller.start_playback('play', None, None, track_details, handler_input)
+        return play_track('play', None, None, track_details, handler_input)
 
 
 class PreviousPlaybackHandler(AbstractRequestHandler):
@@ -844,7 +823,7 @@ class PreviousPlaybackHandler(AbstractRequestHandler):
         # Set the offset to 0 as we are skipping we want to start at the beginning
         track_details.offset = 0
 
-        return controller.start_playback('play', None, None, track_details, handler_input)
+        return play_track('play', None, None, track_details, handler_input)
 
 
 class PlaybackFailedEventHandler(AbstractRequestHandler):
@@ -872,7 +851,7 @@ class PlaybackFailedEventHandler(AbstractRequestHandler):
         # Set the offset to 0 as we are skipping we want to start at the beginning
         track_details.offset = 0
 
-        return controller.start_playback('play', None, None, track_details, handler_input)
+        return play_track('play', None, None, track_details, handler_input)
 
 
 #
@@ -1032,6 +1011,44 @@ def queue_worker_thread(connection: object, play_queue: object, song_id_list: li
     logger.debug('Finished playlist processing!')
 
 
+def replace_queue(song_id_list: list) -> None:
+    """Replace the play queue with the given songs
+
+    The first two songs are enqueued straight away so Alexa gets an answer within its 8 second
+    timeout, the rest are enqueued by a background process.
+
+    :param song_id_list: The song IDs to play, at least one
+    :type song_id_list: list
+    """
+
+    global backgroundProcess
+
+    if backgroundProcess is not None:
+        backgroundProcess.terminate()
+        backgroundProcess.join()
+        backgroundProcess = None
+
+    play_queue.clear()
+    controller.enqueue_songs(connection, play_queue, song_id_list[:2])
+
+    if len(song_id_list) > 2:
+        backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))
+        backgroundProcess.start()
+
+
+def play_track(mode: str, text: Optional[str], card_data: Optional[dict], track_details: Track,
+               handler_input: HandlerInput) -> Response:
+    """Hand a track to Alexa with a stream URI built now
+
+    Signed stream links expire, so they are made when Alexa receives them rather than when the
+    track was queued. See controller.start_playback() for the parameters.
+    """
+
+    track_details.uri = connection.get_song_uri(track_details.id)
+
+    return controller.start_playback(mode, text, card_data, track_details, handler_input)
+
+
 def view_queue():
     """View the contents of play_queue.queue
 
@@ -1066,6 +1083,26 @@ def view_buffer():
 
     return render_template('table.html', title='AskNavidrome - Buffered Tracks',
                            tracks=play_queue.get_buffer(), current=current_track)
+
+
+def add_security_headers(response: FlaskResponse) -> FlaskResponse:
+    """Add the security headers every web response carries"""
+
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['X-Frame-Options'] = 'DENY'
+    response.headers['Content-Security-Policy'] = "frame-ancestors 'none'"
+    response.headers['Referrer-Policy'] = 'no-referrer'
+
+    return response
+
+
+class RequestHandler(WSGIRequestHandler):
+    """Drops connections that send or read nothing for two minutes, so stalled clients free their thread
+
+    Players stop reading for a while once their buffer is full, so the limit must stay well above that.
+    """
+
+    timeout = 120
 
 
 def build_skill(skill_id: Optional[str] = None, log_requests: bool = False) -> CustomSkill:
@@ -1138,6 +1175,8 @@ def create_app() -> Flask:
     logger.debug('Getting configuration from the environment...')
 
     config = load_config()
+    stream_links = stream_proxy.load_stream_links(os.environ)
+    debug_pages = os.environ.get('NAVI_DEBUG_PAGES', '').strip().lower() in ('1', 'true', 'yes')
 
     min_song_count = config['NAVI_SONG_COUNT']
 
@@ -1159,7 +1198,8 @@ def create_app() -> Flask:
                                         config['NAVI_PASS'],
                                         config['NAVI_PORT'],
                                         config['NAVI_API_PATH'],
-                                        config['NAVI_API_VER'])
+                                        config['NAVI_API_VER'],
+                                        stream_links)
 
     try:
         connection.ping()
@@ -1169,13 +1209,21 @@ def create_app() -> Flask:
 
     # Create web service
     app = Flask(__name__)
+    app.after_request(add_security_headers)
 
     skill = build_skill(config['NAVI_SKILL_ID'], log_requests=navidrome_log_level >= 2)
     sa = SkillAdapter(skill=skill, skill_id='test', app=app)
     sa.register(app=app, route='/')
 
+    if stream_links is not None:
+        stream_proxy.register_stream_route(app, stream_links, connection.open_stream)
+
     # Enable queue and history diagnostics
-    if navidrome_log_level == 3:
+    if navidrome_log_level == 3 and stream_links is not None and not debug_pages:
+        logger.warning('NAVI_DEBUG is 3 but the /buffer, /queue and /history pages stay off while NAVI_PUBLIC_URL '
+                       'is set: set NAVI_DEBUG_PAGES=true as well to enable them')
+
+    elif navidrome_log_level == 3:
         logger.warning('AskNavidrome debugging has been enabled, this should only be used when testing!')
         logger.warning('The /buffer, /queue and /history http endpoints are available publicly!')
 
@@ -1188,7 +1236,13 @@ def create_app() -> Flask:
     return app
 
 
+def main() -> None:
+    """Start the web service"""
+
+    # One thread per request, so a long track stream never holds up the skill's replies to Alexa
+    create_app().run(host='0.0.0.0', threaded=True, request_handler=RequestHandler)
+
+
 # Run web app by default when file is executed.
 if __name__ == '__main__':
-    # Start the web service
-    create_app().run(host='0.0.0.0')
+    main()

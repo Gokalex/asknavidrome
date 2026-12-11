@@ -196,7 +196,7 @@ class SkillTestCase(unittest.TestCase):
         self.connection = make_connection()
         self.play_queue = MediaQueue()
         patcher = mock.patch.multiple(app, connection=self.connection, play_queue=self.play_queue,
-                                      min_song_count='50', backgroundProcess=None, Process=InlineProcess)
+                                      min_song_count=50, backgroundProcess=None, Process=InlineProcess)
         patcher.start()
         self.addCleanup(patcher.stop)
 

@@ -185,7 +185,6 @@ def enqueue_songs(api: SubsonicConnection, queue: MediaQueue, song_id_list: list
 
     for song_id in song_id_list:
         song_details = api.get_song_details(song_id)
-        song_uri = api.get_song_uri(song_id)
 
         # Create track object from song details
         new_track = Track(song_details.get('song').get('id'),
@@ -199,7 +198,7 @@ def enqueue_songs(api: SubsonicConnection, queue: MediaQueue, song_id_list: list
                           song_details.get('song').get('genre'),
                           song_details.get('song').get('duration'),
                           song_details.get('song').get('bitRate'),
-                          song_uri,
+                          '',  # The URI is built when the track is handed to Alexa
                           0,
                           None)
 

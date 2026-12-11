@@ -1,6 +1,8 @@
 import unittest
+from unittest import mock
 
-from tests.support import app, SkillTestCase, SONGS
+from tests.support import app, SkillTestCase, SONGS, _song
+from asknavidrome.stream_proxy import StreamLinks
 from asknavidrome.track import Track
 
 
@@ -173,6 +175,161 @@ class DeviceWithoutAudioPlayerTest(SkillTestCase):
 
         self.assertEqual(self.speech(response),
                          '<speak>Questo dispositivo non può riprodurre musica con questa skill.</speak>')
+
+
+class ShortListTest(SkillTestCase):
+    """Every way of building a queue works with one track or none"""
+
+    def one_song(self):
+        conn = self.connection.conn
+        conn.getPlaylist = lambda playlist_id: {'playlist': {'entry': [{'id': 's1'}]}}
+        conn.getStarred2 = lambda: {'starred2': {'song': [_song('s3')]}}
+        conn.getSongsByGenre = lambda genre, count: {'songsByGenre': {'song': [_song('s2')]}}
+        conn.getRandomSongs = lambda count: {'randomSongs': {'song': [_song('s5')]}}
+        conn.getAlbum = lambda album_id: {'album': {'song': [_song('s4')]}}
+
+    def no_songs(self):
+        conn = self.connection.conn
+        conn.getPlaylist = lambda playlist_id: {'playlist': {'id': playlist_id}}
+        conn.getStarred2 = lambda: {'starred2': {}}
+        conn.getSongsByGenre = lambda genre, count: {'songsByGenre': {}}
+        conn.getRandomSongs = lambda count: {'randomSongs': {}}
+        conn.getAlbum = lambda album_id: {'album': {'id': album_id}}
+
+    requests = {
+        'playlist': ({'intent': 'NaviSonicPlayPlaylist', 'slots': {'playlist': 'Rock Songs'}}, 's1',
+                     "I couldn't find the playlist Rock Songs in the collection."),
+        'favourites': ({'intent': 'NaviSonicPlayFavouriteSongs'}, 's3',
+                       "You don't have any favourite songs in the collection."),
+        'genre': ({'intent': 'NaviSonicPlayMusicByGenre', 'slots': {'genre': 'rock'}}, 's2',
+                  "I couldn't find any rock songs in the collection."),
+        'random': ({'intent': 'NaviSonicPlayMusicRandom'}, 's5', "I couldn't find any songs in the collection."),
+        'album': ({'intent': 'NaviSonicPlayAlbumByArtist', 'slots': {'album': 'Seasoning'}}, 's4',
+                  "I couldn't find the album Seasoning in the collection."),
+        'album by artist': ({'intent': 'NaviSonicPlayAlbumByArtist',
+                             'slots': {'album': 'Seasoning', 'artist': 'Salt & Pepper'}}, 's4',
+                            "I couldn't find an album called Seasoning by Salt and Pepper in the collection."),
+        'artist': ({'intent': 'NaviSonicPlayMusicByArtist', 'slots': {'artist': 'Salt & Pepper'}}, 's4',
+                   "I couldn't find the artist Salt and Pepper in the collection."),
+    }
+
+    def test_one_track_plays(self):
+        self.one_song()
+        for name, (request, song_id, _) in self.requests.items():
+            with self.subTest(name):
+                response = self.invoke(**request)
+
+                self.assertEqual(self.play_directive(response)['audioItem']['stream']['token'], song_id)
+                self.assertEqual(self.play_queue.get_queue_count(), 0)
+
+    def test_no_tracks_is_not_found(self):
+        self.no_songs()
+        for name, (request, _, reply) in self.requests.items():
+            with self.subTest(name):
+                response = self.invoke(**request)
+
+                self.assertEqual(self.speech(response), f'<speak>{reply}</speak>')
+                self.assertNotIn('directives', response)
+
+    def test_new_request_stops_the_previous_background_worker(self):
+        worker = mock.Mock()
+        app.backgroundProcess = worker
+
+        self.invoke(intent='NaviSonicPlayPlaylist', slots={'playlist': 'Rock Songs'})
+
+        worker.terminate.assert_called_once_with()
+        worker.join.assert_called_once_with()
+        self.assertEqual(self.play_queue.get_queue_count(), 2)
+
+
+class EmptySearchTest(SkillTestCase):
+    """Navidrome leaves out the lists it has no results for"""
+
+    def test_missing_result_lists(self):
+        replies = {
+            'artist only': {'artist': [{'id': 'ar1', 'name': 'The Testers'}]},
+            'album only': {'album': [{'id': 'al1', 'name': 'First Light', 'songCount': 2}]},
+            'song only': {'song': [_song('s1')]},
+            'nothing': {},
+            'no search result': None,
+        }
+        for name, result in replies.items():
+            self.connection.conn.search3 = lambda term, result=result: {} if result is None else {'searchResult3': result}
+            with self.subTest(name):
+                self.assertIsNone(self.connection.search_artist('x') if 'artist' not in name else None)
+                self.assertIsNone(self.connection.search_album('x') if 'album' not in name else None)
+                self.assertIsNone(self.connection.search_song('x') if 'song' not in name else None)
+
+    def test_song_by_artist_without_songs(self):
+        self.connection.conn.search3 = lambda term: {'searchResult3': {'artist': [{'id': 'ar1', 'name': 'The Testers'}]}}
+
+        response = self.invoke(intent='NaviSonicPlaySongByArtist', slots={'song': 'Nope', 'artist': 'The Testers'})
+
+        self.assertEqual(self.speech(response),
+                         "<speak>I couldn't find a song called Nope by The Testers in the collection.</speak>")
+
+    def test_album_without_matches(self):
+        self.connection.conn.search3 = lambda term: {'searchResult3': {'song': [_song('s1')]}}
+
+        response = self.invoke(intent='NaviSonicPlayAlbumByArtist', slots={'album': 'Nope'})
+
+        self.assertEqual(self.speech(response), "<speak>I couldn't find the album Nope in the collection.</speak>")
+
+    def test_artist_without_albums(self):
+        self.connection.conn.getArtist = lambda artist_id: {'artist': {'id': artist_id}}
+
+        response = self.invoke(intent='NaviSonicPlayMusicByArtist', slots={'artist': 'The Testers'})
+
+        self.assertEqual(self.speech(response), "<speak>I couldn't find the artist The Testers in the collection.</speak>")
+
+    def test_no_playlists(self):
+        self.connection.conn.getPlaylists = lambda: {'playlists': {}}
+
+        response = self.invoke(intent='NaviSonicPlayPlaylist', slots={'playlist': 'Rock Songs'})
+
+        self.assertEqual(self.speech(response), "<speak>I couldn't find the playlist Rock Songs in the collection.</speak>")
+
+
+class StreamLinkTest(SkillTestCase):
+    """With NAVI_PUBLIC_URL set Alexa gets signed links to the skill"""
+
+    def setUp(self):
+        super().setUp()
+        self.now = 1_800_000_000
+        self.connection.stream_links = StreamLinks('https://skill.example.test', b's' * 32, clock=lambda: self.now)
+
+    def stream(self, response):
+        return self.play_directive(response)['audioItem']['stream']
+
+    def test_alexa_gets_a_signed_link(self):
+        stream = self.stream(self.invoke(intent='NaviSonicPlayPlaylist', slots={'playlist': 'Rock Songs'}))
+
+        self.assertRegex(stream['url'], r'^https://skill\.example\.test/stream/s1\?exp=1800086400&sig=[0-9a-f]{64}$')
+        self.assertNotIn('music.example.test', stream['url'])
+        self.assertNotIn('t=', stream['url'])
+
+    def test_numeric_track_ids(self):
+        self.assertRegex(self.connection.get_song_uri(123), r'^https://skill\.example\.test/stream/123\?exp=')
+
+    def test_tracks_are_queued_without_links(self):
+        with mock.patch.object(self.connection, 'get_song_uri', wraps=self.connection.get_song_uri) as get_song_uri:
+            self.invoke(intent='NaviSonicPlayPlaylist', slots={'playlist': 'Rock Songs'})
+
+        get_song_uri.assert_called_once_with('s1')
+        self.assertEqual([track.uri for track in self.play_queue.get_current_queue()], ['', ''])
+
+    def test_links_are_signed_when_handed_to_alexa(self):
+        self.invoke(intent='NaviSonicPlayPlaylist', slots={'playlist': 'Rock Songs'})
+        self.now += 3 * 86400
+
+        nearly_finished = self.stream(self.invoke(request_type='AudioPlayer.PlaybackNearlyFinished'))
+        self.assertIn(f'/stream/s4?exp={self.now + 86400}&', nearly_finished['url'])
+
+        self.now += 600
+        self.play_queue.current_track.offset = 5000
+        resumed = self.stream(self.invoke(intent='AMAZON.ResumeIntent'))
+        self.assertIn(f'?exp={self.now + 86400}&', resumed['url'])
+        self.assertEqual(resumed['offsetInMilliseconds'], 5000)
 
 
 if __name__ == '__main__':

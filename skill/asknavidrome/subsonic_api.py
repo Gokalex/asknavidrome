@@ -1,17 +1,24 @@
 from hashlib import md5
-from typing import Union
+from typing import Optional, Union
 import logging
 import random
 import secrets
 
 import libsonic
+import requests
+
+from .stream_proxy import StreamLinks
+
+#: Seconds to wait for the media server to accept a connection, and then for each read
+STREAM_TIMEOUT = (5, 30)
 
 
 class SubsonicConnection:
     """Class with methods to interact with Subsonic API compatible media servers
     """
 
-    def __init__(self, server_url: str, user: str, passwd: str, port: int, api_location: str, api_version: str) -> None:
+    def __init__(self, server_url: str, user: str, passwd: str, port: int, api_location: str, api_version: str,
+                 stream_links: Optional[StreamLinks] = None) -> None:
         """
         :param str server_url: The URL of the Subsonic API compatible media server
         :param str user: Username to authenticate against the API
@@ -19,6 +26,7 @@ class SubsonicConnection:
         :param int port: Port the Subsonic compatible server is listening on
         :param str api_location: Path to the API, this is appended to server_url
         :param str api_version: The version of the Subsonic API that is in use
+        :param StreamLinks | None stream_links: Hand Alexa signed links to the skill instead of media server URLs
         :return: None
         """
 
@@ -30,6 +38,7 @@ class SubsonicConnection:
         self.port = port
         self.api_location = api_location
         self.api_version = api_version
+        self.stream_links = stream_links
 
         self.conn = libsonic.Connection(self.server_url,
                                         self.user,
@@ -99,10 +108,10 @@ class SubsonicConnection:
 
         self.logger.debug('In function search_playlist()')
 
-        playlist_dict = self.conn.getPlaylists()
+        playlists = (self.conn.getPlaylists().get('playlists') or {}).get('playlist') or []
 
         # Search the list of dictionaries for a playlist with a name that matches the search term
-        playlist_id_list = [item.get('id') for item in playlist_dict['playlists']['playlist'] if item.get('name').lower() == term.lower()]
+        playlist_id_list = [item.get('id') for item in playlists if (item.get('name') or '').lower() == term.lower()]
 
         if len(playlist_id_list) == 1:
             # We have matched the playlist return it
@@ -121,6 +130,19 @@ class SubsonicConnection:
 
             return None
 
+    def _search(self, term: str, kind: str) -> list:
+        """Search the media server and return one kind of result
+
+        :param str term: The search term
+        :param str kind: artist, album or song
+        :return: The matching entries, empty if there are none
+        :rtype: list
+        """
+
+        results = (self.conn.search3(term) or {}).get('searchResult3') or {}
+
+        return results.get(kind) or []
+
     def search_artist(self, term: str) -> Union[dict, None]:
         """Search the media server for the given artist
 
@@ -131,20 +153,12 @@ class SubsonicConnection:
 
         self.logger.debug('In function search_artist()')
 
-        result_dict = self.conn.search3(term)
+        results = self._search(term, 'artist')
+        result_count = len(results)
 
-        if len(result_dict['searchResult3']) > 0:
-            # Results found
-            result_count = len(result_dict['searchResult3']['artist'])
+        self.logger.debug(f'Searching artists for term: {term} found {result_count} entries.')
 
-            self.logger.debug(f'Searching artists for term: {term} found {result_count} entries.')
-
-            if result_count > 0:
-                # Results were found
-                return result_dict['searchResult3']['artist']
-
-        # No results were found
-        return None
+        return results or None
 
     def search_album(self, term: str) -> Union[dict, None]:
         """Search the media server for the given album
@@ -156,20 +170,12 @@ class SubsonicConnection:
 
         self.logger.debug('In function search_album()')
 
-        result_dict = self.conn.search3(term)
+        results = self._search(term, 'album')
+        result_count = len(results)
 
-        if len(result_dict['searchResult3']) > 0:
-            # Results found
-            result_count = len(result_dict['searchResult3']['album'])
+        self.logger.debug(f'Searching albums for term: {term} found {result_count} entries.')
 
-            self.logger.debug(f'Searching albums for term: {term} found {result_count} entries.')
-
-            if result_count > 0:
-                # Results were found
-                return result_dict['searchResult3']['album']
-
-        # No results were found
-        return None
+        return results or None
 
     def search_song(self, term: str) -> Union[dict, None]:
         """Search the media server for the given song
@@ -181,20 +187,12 @@ class SubsonicConnection:
 
         self.logger.debug('In function search_song()')
 
-        result_dict = self.conn.search3(term)
+        results = self._search(term, 'song')
+        result_count = len(results)
 
-        if len(result_dict['searchResult3']) > 0:
-            # Results found
-            result_count = len(result_dict['searchResult3']['song'])
+        self.logger.debug(f'Searching songs for term: {term}, found {result_count} entries.')
 
-            self.logger.debug(f'Searching songs for term: {term}, found {result_count} entries.')
-
-            if result_count > 0:
-                # Results were found
-                return result_dict['searchResult3']['song']
-
-        # No results were found
-        return None
+        return results or None
 
     def albums_by_artist(self, id: str) -> 'list[dict]':
         """Get the albums for a given artist
@@ -207,7 +205,7 @@ class SubsonicConnection:
         self.logger.debug('In function albums_by_artist()')
 
         result_dict = self.conn.getArtist(id)
-        album_list = result_dict['artist'].get('album')
+        album_list = (result_dict.get('artist') or {}).get('album') or []
 
         # Shuffle the album list to keep generic requests fresh
         random.shuffle(album_list)
@@ -239,7 +237,7 @@ class SubsonicConnection:
                 if song_count < int(length):
                     # We need more songs
                     album_id_list.append(album.get('id'))
-                    song_count = song_count + album.get('songCount')
+                    song_count = song_count + (album.get('songCount') or 0)
                 else:
                     # We have enough songs, stop iterating
                     break
@@ -251,7 +249,7 @@ class SubsonicConnection:
         for album_id in album_id_list:
             album_details = self.conn.getAlbum(album_id)
 
-            for song_detail in album_details['album']['song']:
+            for song_detail in (album_details.get('album') or {}).get('song') or []:
                 # Capture the song ID
                 song_id_list.append(song_detail.get('id'))
 
@@ -270,7 +268,8 @@ class SubsonicConnection:
         song_id_list = []
         playlist_details = self.conn.getPlaylist(id)
 
-        song_id_list = [song_detail.get('id') for song_detail in playlist_details.get('playlist').get('entry')]
+        entries = (playlist_details.get('playlist') or {}).get('entry') or []
+        song_id_list = [song_detail.get('id') for song_detail in entries]
 
         return song_id_list
 
@@ -283,7 +282,7 @@ class SubsonicConnection:
 
         self.logger.debug('In function build_song_list_from_favourites()')
 
-        favourite_songs = self.conn.getStarred2().get('starred2').get('song')
+        favourite_songs = (self.conn.getStarred2().get('starred2') or {}).get('song') or []
 
         if len(favourite_songs) > 0:
             song_id_list = [song.get('id') for song in favourite_songs]
@@ -307,7 +306,7 @@ class SubsonicConnection:
         # Note the use of title() to capitalise the first letter of each word in the genre
         # without this the genres do not match the strings returned by the API.
         self.logger.debug(f'Searching for {genre.title()} music')
-        songs_from_genre = self.conn.getSongsByGenre(genre.title(), count).get('songsByGenre').get('song')
+        songs_from_genre = (self.conn.getSongsByGenre(genre.title(), count).get('songsByGenre') or {}).get('song') or []
 
         if len(songs_from_genre) > 0:
             song_id_list = [song.get('id') for song in songs_from_genre]
@@ -326,7 +325,7 @@ class SubsonicConnection:
         """
 
         self.logger.debug('In function build_random_song_list()')
-        random_songs = self.conn.getRandomSongs(count).get('randomSongs').get('song')
+        random_songs = (self.conn.getRandomSongs(count).get('randomSongs') or {}).get('song') or []
 
         if len(random_songs) > 0:
             song_id_list = [song.get('id') for song in random_songs]
@@ -353,8 +352,8 @@ class SubsonicConnection:
     def get_song_uri(self, id: str) -> str:
         """Create a URI for a given song
 
-        Creates a URI for the song represented by the given ID.  Authentication details are
-        embedded in the URI
+        Creates a URI for the song represented by the given ID.  With stream links this is a signed
+        link to the skill, otherwise a media server URI with the authentication details embedded.
 
         :param str id: A song ID
         :return: A properly formatted URI
@@ -362,6 +361,9 @@ class SubsonicConnection:
         """
 
         self.logger.debug('In function get_song_uri()')
+
+        if self.stream_links is not None:
+            return self.stream_links.url_for(str(id))
 
         salt = secrets.token_hex(16)
         auth_token = md5(self.passwd.encode() + salt.encode())
@@ -374,6 +376,32 @@ class SubsonicConnection:
         )
 
         return uri
+
+    def open_stream(self, id: str, byte_range: Optional[str] = None) -> requests.Response:
+        """Start streaming a song from the media server
+
+        :param str id: A song ID
+        :param str | None byte_range: A Range header value to pass on
+        :return: The unread response, the caller must close it
+        :rtype: requests.Response
+        :raises requests.RequestException: If the media server cannot be reached
+        """
+
+        salt = secrets.token_hex(16)
+        params = {
+            'u': self.user,
+            't': md5(self.passwd.encode() + salt.encode()).hexdigest(),
+            's': salt,
+            'v': self.api_version,
+            'c': 'AskNavidrome',
+            'id': id,
+        }
+        headers = {'Accept-Encoding': 'identity'}
+        if byte_range:
+            headers['Range'] = byte_range
+
+        return requests.get(f'{self.server_url}:{self.port}{self.api_location}/stream.view', params=params,
+                            headers=headers, stream=True, timeout=STREAM_TIMEOUT, allow_redirects=False)
 
     def star_entry(self, id: str, mode: str) -> None:
         """Add a star to the given entity

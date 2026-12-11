@@ -390,6 +390,18 @@ information to run:
 | NAVI_DEBUG           | Enable debugging, by setting this variable to 1, or 3.         | 1                                                    |
 |                      | Optional, 0 is used when it is not set.                        |                                                      |
 +----------------------+----------------------------------------------------------------+------------------------------------------------------+
+| NAVI_PUBLIC_URL      | Optional. The public HTTPS base URL of the skill. When set,    | ``https://skill.example.test``                       |
+|                      | Alexa gets signed links to the skill and the skill streams the |                                                      |
+|                      | tracks from the Subsonic API server, which can stay private.   |                                                      |
+|                      | See the README.                                                |                                                      |
++----------------------+----------------------------------------------------------------+------------------------------------------------------+
+| NAVI_STREAM_SECRET   | Optional. The key that signs stream links, at least 32         | the output of ``openssl rand -hex 32``               |
+|                      | characters. Without it a random key is made at every start and |                                                      |
+|                      | links break on restart.                                        |                                                      |
++----------------------+----------------------------------------------------------------+------------------------------------------------------+
+| NAVI_DEBUG_PAGES     | Optional. Set to true to keep the NAVI_DEBUG=3 web pages while | false                                                |
+|                      | NAVI_PUBLIC_URL is set.                                        |                                                      |
++----------------------+----------------------------------------------------------------+------------------------------------------------------+
 
 Languages
 ~~~~~~~~~
@@ -500,7 +512,8 @@ You can enable the following debug options by setting the NAVI_DEBUG environment
 * 2 = Logging set to DEBUG and higher and request / response
   interceptors are enabled.
 * 3 = All features of level 2 and the web ui.  Note the UI
-  will be **publicly** available while this is enabled.
+  will be **publicly** available while this is enabled.  When NAVI_PUBLIC_URL is set
+  the UI also needs NAVI_DEBUG_PAGES=true.
 
 Known Issues
 ************
