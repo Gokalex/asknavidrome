@@ -32,6 +32,14 @@
                     "samples": []
                 },
                 {
+                    "name": "AMAZON.YesIntent",
+                    "samples": []
+                },
+                {
+                    "name": "AMAZON.NoIntent",
+                    "samples": []
+                },
+                {
                     "name": "NaviSonicPlayMusicByArtist",
                     "slots": [
                         {
@@ -99,7 +107,7 @@
                     "slots": [
                         {
                             "name": "playlist",
-                            "type": "playlist_names"
+                            "type": "AMAZON.SearchQuery"
                         }
                     ],
                     "samples": [
@@ -111,7 +119,35 @@
                         "avvia la playlist {playlist}",
                         "fai partire la playlist {playlist}",
                         "riproduci la mia playlist {playlist}",
-                        "metti la mia playlist {playlist}"
+                        "metti la mia playlist {playlist}",
+                        "avvia la mia playlist {playlist}",
+                        "metti su la playlist {playlist}",
+                        "mettere la playlist {playlist}",
+                        "riprodurre la playlist {playlist}",
+                        "metti la playlist chiamata {playlist}",
+                        "riproduci la playlist chiamata {playlist}",
+                        "metti la playlist che si chiama {playlist}",
+                        "voglio ascoltare la playlist {playlist}",
+                        "la playlist {playlist}"
+                    ]
+                },
+                {
+                    "name": "NaviSonicShufflePlaylist",
+                    "slots": [
+                        {
+                            "name": "playlist",
+                            "type": "AMAZON.SearchQuery"
+                        }
+                    ],
+                    "samples": [
+                        "mescola la playlist {playlist}",
+                        "mescola la mia playlist {playlist}",
+                        "metti in ordine casuale la playlist {playlist}",
+                        "riproduci in ordine casuale la playlist {playlist}",
+                        "riproduci in modalità casuale la playlist {playlist}",
+                        "metti la playlist {playlist} in ordine casuale",
+                        "riproduci la playlist {playlist} in ordine casuale",
+                        "metti la playlist {playlist} in modalità casuale"
                     ]
                 },
                 {
@@ -250,28 +286,7 @@
                     ]
                 }
             ],
-            "types": [
-                {
-                    "name": "playlist_names",
-                    "values": [
-                        {
-                            "name": {
-                                "value": "Musica di sottofondo"
-                            }
-                        },
-                        {
-                            "name": {
-                                "value": "Canzoni rock"
-                            }
-                        },
-                        {
-                            "name": {
-                                "value": "Musica per lavorare"
-                            }
-                        }
-                    ]
-                }
-            ]
+            "types": []
         }
     }
 }

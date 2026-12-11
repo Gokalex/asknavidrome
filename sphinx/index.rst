@@ -196,24 +196,14 @@ Creating the AskNavidrome Alexa Skill
 
    To support more than one language, add each locale with the language drop-down (*Language settings*, *Add new language*,
    without syncing it to the primary locale) and repeat these steps for it.  Every locale has its own interaction model,
-   playlist names, invocation name and build, but they all share the same endpoint and web service.  The web service answers
+   invocation name and build, but they all share the same endpoint and web service.  The web service answers
    in Italian when the request comes from an ``it-*`` locale and in English for every other locale.
 
-#. Configure playlists
+#. Playlists
 
-   To be able to play your playlists you must add the name of each playlist to the *playlist_names* slot type.  
-   You will need to maintain the list and add additional playlist names as you create them to allow them to
-   be played via the AskNavisonic skill.  The list is kept per locale, so update it in every locale you use.
-
-   .. image:: resources/create_skill_4.png
-      :width: 800
-      :align: center
-      :alt: Skill Creation Step 4
-
-   - Click *Slot Types*.
-   - Click *playlist_names*.
-   - Add and remove names as required.
-   - Click the *Save Model* button when you are done.
+   The playlist name is free text, so there is nothing to configure: ask for any playlist by its name in Navidrome.
+   The skill picks the closest name, ignoring case, accents, articles and number words, and asks "did you mean ...?"
+   when it is not sure.  See the README for how names are matched.
 
 #. Enable the Audio Player interface
 

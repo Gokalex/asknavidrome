@@ -7,6 +7,7 @@ import secrets
 import libsonic
 import requests
 
+from . import name_match
 from .stream_proxy import StreamLinks
 
 #: Seconds to wait for the media server to accept a connection, and then for each read
@@ -98,50 +99,51 @@ class SubsonicConnection:
 
         return None
 
-    def search_playlist(self, term: str) -> Union[str, None]:
-        """Search the media server for the given playlist
+    def get_playlists(self) -> 'list[dict]':
+        """Get the playlists the user can play
 
-        :param str term: The name of the playlist
-        :return: The ID of the playlist or None if the playlist is not found
-        :rtype: str | None
+        :return: The playlists, each with at least an id and a name
+        :rtype: list of dict
+        """
+
+        self.logger.debug('In function get_playlists()')
+
+        playlists = (self.conn.getPlaylists().get('playlists') or {}).get('playlist') or []
+
+        return [item for item in playlists if isinstance(item, dict) and item.get('id') and item.get('name')]
+
+    def search_playlist(self, term: str) -> name_match.NameMatch:
+        """Find the playlists whose names match the spoken term
+
+        :param str term: The spoken name of the playlist
+        :return: The matching playlists, or close names to suggest when nothing matches
+        :rtype: NameMatch
         """
 
         self.logger.debug('In function search_playlist()')
 
-        playlists = (self.conn.getPlaylists().get('playlists') or {}).get('playlist') or []
+        result = name_match.match_name(term, self.get_playlists(), lambda item: item.get('name'))
 
-        # Search the list of dictionaries for a playlist with a name that matches the search term
-        playlist_id_list = [item.get('id') for item in playlists if (item.get('name') or '').lower() == term.lower()]
+        self.logger.debug(f'Searching playlists for term: {term} found {len(result.matches)} matches '
+                          f'and {len(result.suggestions)} suggestions')
 
-        if len(playlist_id_list) == 1:
-            # We have matched the playlist return it
-            self.logger.debug(f'Found playlist {playlist_id_list[0]}')
-
-            return playlist_id_list[0]
-
-        elif len(playlist_id_list) > 1:
-            # More than one result was returned, this should not be possible
-            self.logger.error(f'More than one playlist called {term} was found, multiple playlists with the same name are not supported')
-
-            return None
-
-        elif len(playlist_id_list) == 0:
-            self.logger.error(f'No playlist matching the name {term} was found!')
-
-            return None
+        return result
 
     def _search(self, term: str, kind: str) -> list:
         """Search the media server and return one kind of result
 
         :param str term: The search term
         :param str kind: artist, album or song
-        :return: The matching entries, empty if there are none
+        :return: The matching entries, closest names first, empty if there are none
         :rtype: list
         """
 
         results = (self.conn.search3(term) or {}).get('searchResult3') or {}
+        name_key = 'title' if kind == 'song' else 'name'
 
-        return results.get(kind) or []
+        entries = [item for item in results.get(kind) or [] if isinstance(item, dict)]
+
+        return name_match.rank(term, entries, lambda item: item.get(name_key))
 
     def search_artist(self, term: str) -> Union[dict, None]:
         """Search the media server for the given artist

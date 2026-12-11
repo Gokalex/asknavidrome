@@ -143,7 +143,8 @@ def slot(name, value):
             'slotValue': {'type': 'Simple', 'value': value}}
 
 
-def envelope(request_type='IntentRequest', intent=None, slots=None, locale='en-US', audio_player=True):
+def envelope(request_type='IntentRequest', intent=None, slots=None, locale='en-US', audio_player=True,
+             session_attributes=None):
     request = {
         'type': request_type,
         'requestId': 'amzn1.echo-api.request.test',
@@ -160,7 +161,8 @@ def envelope(request_type='IntentRequest', intent=None, slots=None, locale='en-U
     return {
         'version': '1.0',
         'session': {
-            'new': True,
+            'new': session_attributes is None,
+            'attributes': session_attributes or {},
             'sessionId': 'amzn1.echo-api.session.test',
             'application': {'applicationId': SKILL_ID},
             'user': {'userId': 'amzn1.ask.account.test'},
@@ -201,9 +203,12 @@ class SkillTestCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def invoke(self, **kwargs):
+        return self.invoke_envelope(**kwargs)['response']
+
+    def invoke_envelope(self, **kwargs):
         request = self.serializer.deserialize(json.dumps(envelope(**kwargs)), RequestEnvelope)
         response = self.skill.invoke(request_envelope=request, context=None)
-        return self.serializer.serialize(response)['response']
+        return self.serializer.serialize(response)
 
     def speech(self, response):
         return response['outputSpeech']['ssml']

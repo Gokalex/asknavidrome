@@ -224,6 +224,40 @@ class CreateAppTest(unittest.TestCase):
                                                 content_type='application/json')
         self.assertEqual(response.status_code, 400)
 
+    def test_bodies_that_are_not_alexa_requests_get_400(self):
+        flask_app = self.create_app('0', **PUBLIC)
+        client = flask_app.test_client()
+        bodies = {
+            'form': ('playlist=rock&x=1', 'application/x-www-form-urlencoded'),
+            'multipart form': ({'playlist': 'rock'}, 'multipart/form-data'),
+            'empty': ('', 'application/json'),
+            'not json': ('{"version": ', 'application/json'),
+            'not utf-8': (b'\xff\xfe{}', 'application/json'),
+            'json list': ('[1, 2]', 'application/json'),
+            'deep nesting': ('[' * 100_000 + ']' * 100_000, 'application/json'),
+            'bad request type': (json.dumps({'request': {'type': 'NoSuchRequest'}}), 'application/json'),
+            'null': ('null', 'application/json'),
+            'no request': ('{"version": "1.0"}', 'application/json'),
+        }
+
+        with mock.patch.object(app.CustomSkill, 'invoke') as invoke:
+            for name, (body, content_type) in bodies.items():
+                with self.subTest(name):
+                    response = client.post('/', data=body, content_type=content_type)
+
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.headers['X-Content-Type-Options'], 'nosniff')
+
+        invoke.assert_not_called()
+
+    def test_large_bodies_are_refused(self):
+        flask_app = self.create_app('0', **PUBLIC)
+
+        response = flask_app.test_client().post('/', data='{"a": "' + 'x' * app.MAX_REQUEST_BYTES + '"}',
+                                                content_type='application/json')
+
+        self.assertEqual(response.status_code, 413)
+
     def test_requests_for_another_skill_are_refused(self):
         skill = app.build_skill(SKILL_ID)
         other = envelope(request_type='LaunchRequest')

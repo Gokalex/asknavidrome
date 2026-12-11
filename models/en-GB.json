@@ -32,6 +32,14 @@
                     "samples": []
                 },
                 {
+                    "name": "AMAZON.YesIntent",
+                    "samples": []
+                },
+                {
+                    "name": "AMAZON.NoIntent",
+                    "samples": []
+                },
+                {
                     "name": "NaviSonicPlayMusicByArtist",
                     "slots": [
                         {
@@ -74,12 +82,42 @@
                     "slots": [
                         {
                             "name": "playlist",
-                            "type": "playlist_names"
+                            "type": "AMAZON.SearchQuery"
                         }
                     ],
                     "samples": [
                         "Play the {playlist} playlist",
-                        "Start the {playlist} playlist"
+                        "Start the {playlist} playlist",
+                        "play the playlist {playlist}",
+                        "play playlist {playlist}",
+                        "play my playlist {playlist}",
+                        "play my {playlist} playlist",
+                        "play the playlist called {playlist}",
+                        "start the playlist {playlist}",
+                        "start my {playlist} playlist",
+                        "put on the playlist {playlist}",
+                        "put on my {playlist} playlist",
+                        "listen to the playlist {playlist}",
+                        "the playlist {playlist}"
+                    ]
+                },
+                {
+                    "name": "NaviSonicShufflePlaylist",
+                    "slots": [
+                        {
+                            "name": "playlist",
+                            "type": "AMAZON.SearchQuery"
+                        }
+                    ],
+                    "samples": [
+                        "shuffle the playlist {playlist}",
+                        "shuffle playlist {playlist}",
+                        "shuffle my playlist {playlist}",
+                        "shuffle the {playlist} playlist",
+                        "shuffle my {playlist} playlist",
+                        "play the playlist {playlist} on shuffle",
+                        "play my {playlist} playlist on shuffle",
+                        "play the {playlist} playlist shuffled"
                     ]
                 },
                 {
@@ -188,28 +226,7 @@
                     ]
                 }
             ],
-            "types": [
-                {
-                    "name": "playlist_names",
-                    "values": [
-                        {
-                            "name": {
-                                "value": "Background Music"
-                            }
-                        },
-                        {
-                            "name": {
-                                "value": "Rock Songs"
-                            }
-                        },
-                        {
-                            "name": {
-                                "value": "Work Music"
-                            }
-                        }
-                    ]
-                }
-            ]
+            "types": []
         }
     }
 }

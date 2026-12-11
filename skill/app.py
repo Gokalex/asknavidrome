@@ -1,5 +1,5 @@
 from datetime import datetime
-from flask import Flask, render_template
+from flask import Flask, render_template, request as flask_request
 from flask.wrappers import Response as FlaskResponse
 import logging
 from multiprocessing import Process
@@ -17,14 +17,19 @@ from ask_sdk_core.utils import is_request_type, is_intent_name, get_slot_value_v
 from ask_sdk_core.handler_input import HandlerInput
 from ask_sdk_model import Response
 from ask_sdk_core.dispatch_components import AbstractExceptionHandler
+from ask_sdk_core.exceptions import SerializationException
+from ask_sdk_core.serialize import DefaultSerializer
+from ask_sdk_model import RequestEnvelope
 from flask_ask_sdk.skill_adapter import SkillAdapter
 
+import asknavidrome.name_match as name_match
 import asknavidrome.subsonic_api as api
 import asknavidrome.media_queue as queue
 import asknavidrome.controller as controller
 from asknavidrome.track import Track
 import asknavidrome.strings as strings
 import asknavidrome.stream_proxy as stream_proxy
+from werkzeug.exceptions import BadRequest
 from werkzeug.serving import WSGIRequestHandler
 
 # Setup Logging
@@ -84,6 +89,12 @@ NUMERIC_SETTINGS = {
     'NAVI_SONG_COUNT': (1, 10000),
     'NAVI_PORT': (1, 65535),
 }
+
+#: Session attribute holding the playlist offered with "did you mean ...?"
+PLAYLIST_SUGGESTION = 'playlist_suggestion'
+
+#: Words after a playlist name that ask for random order, in English and Italian
+SHUFFLE_SUFFIX = re.compile(r'\s+(?:on shuffle|shuffled|in ordine casuale|in modalit[aà] casuale)$', re.IGNORECASE)
 
 # Set by create_app() when the web service starts
 connection = None
@@ -333,9 +344,9 @@ class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
             else:
                 artist_album_lookup = connection.albums_by_artist(artist_lookup[0].get('id'))
 
-                # Search the list of dictionaries for the requested album
-                # Strings are all converted to lower case to minimise matching errors
-                result = [album_result for album_result in artist_album_lookup if (album_result.get('name') or '').lower() == album.value.lower()]
+                match = name_match.match_name(album.value, artist_album_lookup, lambda item: item.get('name'))
+                # Albums with the same name (reissues) all play, close names only when one stands out
+                result = match.matches if match.exact or len(match.matches) == 1 else []
 
                 song_id_list = connection.build_song_list_from_albums(result, -1) if result else []
 
@@ -347,7 +358,8 @@ class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
 
                 replace_queue(song_id_list)
 
-                speech = get_speech(handler_input, 'playing_album_by_artist', album=album.value, artist=artist.value)
+                speech = get_speech(handler_input, 'playing_album_by_artist', album=result[0].get('name'),
+                                    artist=artist.value)
                 logger.info(speech)
                 card = {'title': 'AskNavidrome',
                         'text': speech
@@ -438,41 +450,72 @@ class NaviSonicPlaySongByArtist(AbstractRequestHandler):
 
 
 class NaviSonicPlayPlaylist(AbstractRequestHandler):
-    """Handle NaviSonicPlayPlaylist
+    """Handle NaviSonicPlayPlaylist and NaviSonicShufflePlaylist
 
-    Play the given playlist
+    Play the playlist whose name is closest to the spoken one, or suggest close names
     """
 
     def can_handle(self, handler_input: HandlerInput) -> bool:
-        return is_intent_name('NaviSonicPlayPlaylist')(handler_input)
+        return (is_intent_name('NaviSonicPlayPlaylist')(handler_input) or
+                is_intent_name('NaviSonicShufflePlaylist')(handler_input))
 
     def handle(self, handler_input: HandlerInput) -> Response:
         logger.debug('In NaviSonicPlayPlaylist')
 
-        # Get the requested playlist
+        shuffle = is_intent_name('NaviSonicShufflePlaylist')(handler_input)
         playlist = get_slot_value_v2(handler_input, 'playlist')
+        spoken = ((playlist.value if playlist else None) or '')[:name_match.MAX_LENGTH].strip()
 
-        # Search for a playlist
-        playlist_id = connection.search_playlist(playlist.value)
-        song_id_list = connection.build_song_list_from_playlist(playlist_id) if playlist_id is not None else []
-
-        if not song_id_list:
-            text = get_speech(handler_input, 'playlist_not_found', playlist=playlist.value)
+        if not spoken:
+            text = get_speech(handler_input, 'which_playlist')
             handler_input.response_builder.speak(text).ask(text)
 
             return handler_input.response_builder.response
 
-        else:
-            replace_queue(song_id_list)
+        result = connection.search_playlist(spoken)
 
-            speech = get_speech(handler_input, 'playing_playlist', playlist=playlist.value)
-            logger.info(speech)
-            card = {'title': 'AskNavidrome',
-                    'text': speech
-                    }
-            track_details = play_queue.get_next_track()
+        # The free-text slot can swallow words said after the name
+        unshuffled = SHUFFLE_SUFFIX.sub('', spoken)
+        if unshuffled != spoken and not result.exact:
+            stripped = connection.search_playlist(unshuffled)
+            if stripped.matches or not result.matches:
+                spoken, shuffle, result = unshuffled, True, stripped
 
-            return play_track('play', speech, card, track_details, handler_input)
+        # Names that are the same once spoken cannot be told apart by asking, so the first one plays
+        if len(result.matches) == 1 or (result.matches and result.exact):
+            return play_playlist(handler_input, result.matches[0], shuffle)
+
+        return suggest_playlists(handler_input, spoken, result, shuffle)
+
+
+class PlaylistSuggestionHandler(AbstractRequestHandler):
+    """Handle AMAZON.YesIntent and AMAZON.NoIntent after the skill asked "did you mean ...?" """
+
+    def can_handle(self, handler_input: HandlerInput) -> bool:
+        return (is_intent_name('AMAZON.YesIntent')(handler_input) or
+                is_intent_name('AMAZON.NoIntent')(handler_input))
+
+    def handle(self, handler_input: HandlerInput) -> Response:
+        logger.debug('In PlaylistSuggestionHandler')
+
+        suggestion = handler_input.attributes_manager.request_attributes.get(PLAYLIST_SUGGESTION)
+
+        if is_intent_name('AMAZON.NoIntent')(handler_input):
+            handler_input.response_builder.speak(get_speech(handler_input, 'ok')).set_should_end_session(True)
+
+            return handler_input.response_builder.response
+
+        # Session attributes come back from the client, so only an ID that is still a playlist is played
+        if (isinstance(suggestion, dict) and isinstance(suggestion.get('id'), str) and
+                isinstance(suggestion.get('shuffle'), bool)):
+            for item in connection.get_playlists():
+                if item.get('id') == suggestion['id']:
+                    return play_playlist(handler_input, item, suggestion['shuffle'])
+
+        speech = get_speech(handler_input, 'not_understood')
+        handler_input.response_builder.speak(speech).ask(speech)
+
+        return handler_input.response_builder.response
 
 
 class NaviSonicPlayMusicByGenre(AbstractRequestHandler):
@@ -718,6 +761,9 @@ class PlaybackNearlyFinishedHandler(AbstractRequestHandler):
         logger.info('Queuing next track...')
         track_details = play_queue.enqueue_next_track()
 
+        if track_details is None:
+            return nothing_to_play(handler_input, 'queue_finished')
+
         return play_track('continue', None, None, track_details, handler_input)
 
 
@@ -788,7 +834,10 @@ class ResumePlaybackHandler(AbstractRequestHandler):
             logger.info('Resuming - There was no paused track, getting next track from queue')
             track_details = play_queue.get_next_track()
 
-            return play_track('play', None, None, track_details, handler_input)
+            if track_details is not None:
+                return play_track('play', None, None, track_details, handler_input)
+
+        return nothing_to_play(handler_input, 'queue_finished')
 
 
 class NextPlaybackHandler(AbstractRequestHandler):
@@ -803,10 +852,10 @@ class NextPlaybackHandler(AbstractRequestHandler):
 
         track_details = play_queue.get_next_track()
 
-        # Set the offset to 0 as we are skipping we want to start at the beginning
-        track_details.offset = 0
+        if track_details is None:
+            return nothing_to_play(handler_input, 'queue_finished')
 
-        return play_track('play', None, None, track_details, handler_input)
+        return play_track('play', None, None, track_details, handler_input, from_start=True)
 
 
 class PreviousPlaybackHandler(AbstractRequestHandler):
@@ -820,10 +869,10 @@ class PreviousPlaybackHandler(AbstractRequestHandler):
         logger.debug('In PreviousPlaybackHandler')
         track_details = play_queue.get_previous_track()
 
-        # Set the offset to 0 as we are skipping we want to start at the beginning
-        track_details.offset = 0
+        if track_details is None:
+            return nothing_to_play(handler_input, 'no_previous_track')
 
-        return play_track('play', None, None, track_details, handler_input)
+        return play_track('play', None, None, track_details, handler_input, from_start=True)
 
 
 class PlaybackFailedEventHandler(AbstractRequestHandler):
@@ -848,10 +897,10 @@ class PlaybackFailedEventHandler(AbstractRequestHandler):
         # Skip to the next track instead of stopping
         track_details = play_queue.get_next_track()
 
-        # Set the offset to 0 as we are skipping we want to start at the beginning
-        track_details.offset = 0
+        if track_details is None:
+            return nothing_to_play(handler_input, 'queue_finished')
 
-        return play_track('play', None, None, track_details, handler_input)
+        return play_track('play', None, None, track_details, handler_input, from_start=True)
 
 
 #
@@ -916,6 +965,19 @@ class GeneralExceptionHandler(AbstractExceptionHandler):
 #
 # Request Interceptors
 #
+
+
+class PlaylistSuggestionInterceptor(AbstractRequestInterceptor):
+    """Moves the "did you mean ...?" suggestion out of the session
+
+    The suggestion only answers the very next request; a reply that asks it again stores it again.
+    """
+
+    def process(self, handler_input: HandlerInput):
+        if handler_input.request_envelope.session is not None:
+            attributes = handler_input.attributes_manager
+            attributes.request_attributes[PLAYLIST_SUGGESTION] = attributes.session_attributes.pop(PLAYLIST_SUGGESTION,
+                                                                                                   None)
 
 
 class LoggingRequestInterceptor(AbstractRequestInterceptor):
@@ -1036,13 +1098,97 @@ def replace_queue(song_id_list: list) -> None:
         backgroundProcess.start()
 
 
+def nothing_to_play(handler_input: HandlerInput, key: str) -> Response:
+    """Answer a request for a track when there is none to play
+
+    AudioPlayer and PlaybackController requests cannot carry speech, so only intents get the reply ``key``.
+    """
+
+    if get_request_type(handler_input) == 'IntentRequest':
+        handler_input.response_builder.speak(get_speech(handler_input, key))
+
+    return handler_input.response_builder.response
+
+
+def play_playlist(handler_input: HandlerInput, playlist: dict, shuffle: bool) -> Response:
+    """Replace the queue with a playlist and start playing it
+
+    :param handler_input: The Amazon Alexa HandlerInput object
+    :param playlist: The playlist, as returned by getPlaylists
+    :param shuffle: Play the tracks in random order
+    :return: The response
+    """
+
+    name = playlist.get('name')
+    song_id_list = connection.build_song_list_from_playlist(playlist['id'])
+
+    if not song_id_list:
+        text = get_speech(handler_input, 'playlist_not_found', playlist=name)
+        handler_input.response_builder.speak(text).ask(text)
+
+        return handler_input.response_builder.response
+
+    if shuffle:
+        random.shuffle(song_id_list)
+
+    replace_queue(song_id_list)
+
+    speech = get_speech(handler_input, 'shuffling_playlist' if shuffle else 'playing_playlist', playlist=name)
+    logger.info(speech)
+    card = {'title': 'AskNavidrome',
+            'text': speech
+            }
+    track_details = play_queue.get_next_track()
+
+    return play_track('play', speech, card, track_details, handler_input)
+
+
+def suggest_playlists(handler_input: HandlerInput, spoken: str, result: name_match.NameMatch,
+                      shuffle: bool) -> Response:
+    """Say that no single playlist matched, reading out the tied or closest names
+
+    With one close name the skill asks "did you mean ...?" and remembers it for AMAZON.YesIntent.
+    """
+
+    candidates = result.matches or result.suggestions
+
+    if not candidates:
+        text = get_speech(handler_input, 'playlist_not_found', playlist=spoken)
+        handler_input.response_builder.speak(text).ask(text)
+
+        return handler_input.response_builder.response
+
+    names = [item.get('name') for item in candidates[:name_match.MAX_SUGGESTIONS]]
+
+    if len(names) == 1:
+        handler_input.attributes_manager.session_attributes[PLAYLIST_SUGGESTION] = {
+            'id': candidates[0]['id'], 'shuffle': shuffle}
+        text = get_speech(handler_input, 'playlist_did_you_mean', playlist=spoken, suggestion=names[0])
+        reprompt = get_speech(handler_input, 'did_you_mean', suggestion=names[0])
+    else:
+        and_word = get_speech(handler_input, 'and')
+        listed = ', '.join(names[:-1]) + f' {and_word} ' + names[-1]
+        key = 'playlist_choose' if result.matches else 'playlist_suggestions'
+        text = get_speech(handler_input, key, playlist=spoken, suggestions=listed, suggestion=names[0])
+        reprompt = get_speech(handler_input, 'playlist_hint', suggestion=names[0])
+
+    handler_input.response_builder.speak(text).ask(reprompt)
+
+    return handler_input.response_builder.response
+
+
 def play_track(mode: str, text: Optional[str], card_data: Optional[dict], track_details: Track,
-               handler_input: HandlerInput) -> Response:
+               handler_input: HandlerInput, from_start: bool = False) -> Response:
     """Hand a track to Alexa with a stream URI built now
 
     Signed stream links expire, so they are made when Alexa receives them rather than when the
-    track was queued. See controller.start_playback() for the parameters.
+    track was queued. See controller.start_playback() for the other parameters.
+
+    :param from_start: Play from the beginning instead of the stored offset
     """
+
+    if from_start:
+        track_details.offset = 0
 
     track_details.uri = connection.get_song_uri(track_details.id)
 
@@ -1096,6 +1242,32 @@ def add_security_headers(response: FlaskResponse) -> FlaskResponse:
     return response
 
 
+#: Largest request body accepted, Alexa requests are a few kilobytes
+MAX_REQUEST_BYTES = 256 * 1024
+
+
+class StrictSkillAdapter(SkillAdapter):
+    """Refuses a body that is not an Alexa request with status 400
+
+    The library parses the body before it checks the signature and answers 500 when parsing fails.
+    """
+
+    serializer = DefaultSerializer()
+
+    def dispatch_request(self) -> FlaskResponse:
+        if flask_request.method == 'POST':
+            try:
+                body = flask_request.get_data(cache=True).decode('utf-8')
+                envelope = self.serializer.deserialize(payload=body, obj_type=RequestEnvelope)
+            except (ValueError, SerializationException):
+                envelope = None
+
+            if not isinstance(envelope, RequestEnvelope) or envelope.request is None:
+                raise BadRequest(description='The request body is not an Alexa request')
+
+        return super().dispatch_request()
+
+
 class RequestHandler(WSGIRequestHandler):
     """Drops connections that send or read nothing for two minutes, so stalled clients free their thread
 
@@ -1130,6 +1302,7 @@ def build_skill(skill_id: Optional[str] = None, log_requests: bool = False) -> C
     sb.add_request_handler(NaviSonicPlayAlbumByArtist())
     sb.add_request_handler(NaviSonicPlaySongByArtist())
     sb.add_request_handler(NaviSonicPlayPlaylist())
+    sb.add_request_handler(PlaylistSuggestionHandler())
     sb.add_request_handler(NaviSonicPlayFavouriteSongs())
     sb.add_request_handler(NaviSonicPlayMusicByGenre())
     sb.add_request_handler(NaviSonicPlayMusicRandom())
@@ -1148,6 +1321,8 @@ def build_skill(skill_id: Optional[str] = None, log_requests: bool = False) -> C
     sb.add_request_handler(PreviousPlaybackHandler())
     sb.add_request_handler(ResumePlaybackHandler())
     sb.add_request_handler(PlaybackFailedEventHandler())
+
+    sb.add_global_request_interceptor(PlaylistSuggestionInterceptor())
 
     # Register Exception Handlers
     sb.add_exception_handler(SystemExceptionHandler())
@@ -1209,10 +1384,11 @@ def create_app() -> Flask:
 
     # Create web service
     app = Flask(__name__)
+    app.config['MAX_CONTENT_LENGTH'] = MAX_REQUEST_BYTES
     app.after_request(add_security_headers)
 
     skill = build_skill(config['NAVI_SKILL_ID'], log_requests=navidrome_log_level >= 2)
-    sa = SkillAdapter(skill=skill, skill_id='test', app=app)
+    sa = StrictSkillAdapter(skill=skill, skill_id='test', app=app)
     sa.register(app=app, route='/')
 
     if stream_links is not None:
