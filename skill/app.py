@@ -6,7 +6,9 @@ from multiprocessing.managers import BaseManager
 import os
 import random
 import sys
+from typing import Mapping, Optional
 
+from ask_sdk_core.skill import CustomSkill
 from ask_sdk_core.skill_builder import SkillBuilder
 from ask_sdk_core.dispatch_components import AbstractRequestHandler, AbstractRequestInterceptor, AbstractResponseInterceptor
 from ask_sdk_core.utils import is_request_type, is_intent_name, get_slot_value_v2, get_intent_name, get_request_type
@@ -18,12 +20,7 @@ from flask_ask_sdk.skill_adapter import SkillAdapter
 import asknavidrome.subsonic_api as api
 import asknavidrome.media_queue as queue
 import asknavidrome.controller as controller
-
-# Create web service
-app = Flask(__name__)
-
-# Create skill object
-sb = SkillBuilder()
+import asknavidrome.strings as strings
 
 # Setup Logging
 logger = logging.getLogger()  # Create logger
@@ -38,171 +35,87 @@ handler.setFormatter(log_formatter)
 
 logger.addHandler(handler)
 
-#
-# Get service configuration
-#
+REQUIRED_SETTINGS = (
+    ('NAVI_SKILL_ID', 'The Alexa skill ID'),
+    ('NAVI_SONG_COUNT', 'The minimum song count'),
+    ('NAVI_URL', 'The URL of the Navidrome server'),
+    ('NAVI_USER', 'The Navidrome user name'),
+    ('NAVI_PASS', 'The Navidrome password'),
+    ('NAVI_PORT', 'The Navidrome port'),
+    ('NAVI_API_PATH', 'The Navidrome API path'),
+    ('NAVI_API_VER', 'The Navidrome API version'),
+)
 
-logger.info('AskNavidrome 0.10!')
-logger.debug('Getting configuration from the environment...')
-
-try:
-    if 'NAVI_SKILL_ID' in os.environ:
-        # Set skill ID, this is available on the Alexa Developer Console
-        # if this is not set the web service will respond to any skill.
-        sb.skill_id = os.getenv('NAVI_SKILL_ID')
-
-        logger.info(f'Skill ID set to: {sb.skill_id}')
-
-    else:
-        raise NameError
-except NameError as err:
-    logger.error(f'The Alexa skill ID was not found! {err}')
-    raise
-
-try:
-    if 'NAVI_SONG_COUNT' in os.environ:
-        min_song_count = os.getenv('NAVI_SONG_COUNT')
-
-        logger.info(f'Minimum song count is set to: {min_song_count}')
-
-    else:
-        raise NameError
-except NameError as err:
-    logger.error(f'The minimum song count was not found! {err}')
-    raise
-
-try:
-    if 'NAVI_URL' in os.environ:
-        navidrome_url = os.getenv('NAVI_URL')
-
-        logger.info(f'The URL for Navidrome is set to: {navidrome_url}')
-
-    else:
-        raise NameError
-except NameError as err:
-    logger.error(f'The URL of the Navidrome server was not found! {err}')
-    raise
-
-try:
-    if 'NAVI_USER' in os.environ:
-        navidrome_user = os.getenv('NAVI_USER')
-
-        logger.info(f'The Navidrome user name is set to: {navidrome_user}')
-
-    else:
-        raise NameError
-except NameError as err:
-    logger.error(f'The Navidrome user name was not found! {err}')
-    raise
-
-try:
-    if 'NAVI_PASS' in os.environ:
-        navidrome_passwd = os.getenv('NAVI_PASS')
-
-        logger.info('The Navidrome password is set')
-
-    else:
-        raise NameError
-except NameError as err:
-    logger.error(f'The Navidrome password was not found! {err}')
-    raise
-
-try:
-    if 'NAVI_PORT' in os.environ:
-        navidrome_port = os.getenv('NAVI_PORT')
-
-        logger.info(f'The Navidrome port is set to: {navidrome_port}')
-
-    else:
-        raise NameError
-except NameError as err:
-    logger.error(f'The Navidrome port was not found! {err}')
-    raise
-
-try:
-    if 'NAVI_API_PATH' in os.environ:
-        navidrome_api_location = os.getenv('NAVI_API_PATH')
-
-        logger.info(f'The Navidrome API path is set to: {navidrome_api_location}')
-
-    else:
-        raise NameError
-except NameError as err:
-    logger.error(f'The Navidrome API path was not found! {err}')
-    raise
-
-try:
-    if 'NAVI_API_VER' in os.environ:
-        navidrome_api_version = os.getenv('NAVI_API_VER')
-
-        logger.info(f'The Navidrome API version is set to: {navidrome_api_version}')
-
-    else:
-        raise NameError
-except NameError as err:
-    logger.error(f'The Navidrome API version was not found! {err}')
-    raise
-
-logger.debug('Configuration has been successfully loaded')
-
-# Set log level based on config value
-if 'NAVI_DEBUG' in os.environ:
-    navidrome_log_level = int(os.getenv('NAVI_DEBUG'))
-
-    if navidrome_log_level == 0:
-        # Warnings and higher
-        logger.setLevel(logging.WARNING)
-        logger.warning('Log level set to WARNING')
-
-    elif navidrome_log_level == 1:
-        # Info messages and higher
-        logger.setLevel(logging.INFO)
-        logger.info('Log level set to INFO')
-
-    elif navidrome_log_level == 2:
-        # Debug with request and response interceptors
-        logger.setLevel(logging.DEBUG)
-        logger.debug('Log level set to DEBUG')
-
-    elif navidrome_log_level == 3:
-        # Debug with request / response interceptors and Web GUI
-        logger.setLevel(logging.DEBUG)
-        logger.debug('Log level set to DEBUG')
-
-    else:
-        # Invalid value provided - set to WARNING
-        navidrome_log_level = 0
-        logger.setLevel(logging.WARNING)
-        logger.warning('Log level set to WARNING')
-
-# Create a shareable queue than can be updated by multiple threads to enable larger playlists
-# to be returned in the back ground avoiding the Amazon 8 second timeout
-BaseManager.register('MediaQueue', queue.MediaQueue)
-manager = BaseManager()
-manager.start()
-play_queue = manager.MediaQueue()
-logger.debug('MediaQueue object created...')
+# Set by create_app() when the web service starts
+connection = None
+play_queue = None
+manager = None
+min_song_count = None
+navidrome_log_level = 0
 
 # Variable to store the additional thread used to populate large playlists
 # this is used to avoid concurrency issues if there is an attempt to load multiple playlists
 # at the same time.
 backgroundProcess = None
 
-# Connect to Navidrome
-connection = api.SubsonicConnection(navidrome_url,
-                                    navidrome_user,
-                                    navidrome_passwd,
-                                    navidrome_port,
-                                    navidrome_api_location,
-                                    navidrome_api_version)
 
-try:
-    connection.ping()
+def load_config(environ: Mapping[str, str] = os.environ) -> 'dict[str, str]':
+    """Read the required settings from the environment
 
-except:
-    raise RuntimeError('Could not connect to SubSonic API!')
+    :param environ: The environment to read, defaults to os.environ
+    :return: A dictionary of setting names and values
+    :rtype: dict
+    :raises NameError: If a required setting is missing
+    """
 
-logger.info('AskNavidrome Web Service is ready to start!')
+    config = {}
+
+    for name, description in REQUIRED_SETTINGS:
+        if name not in environ:
+            logger.error(f'{description} was not found! ({name})')
+            raise NameError(name)
+
+        config[name] = environ[name]
+
+        if name == 'NAVI_PASS':
+            logger.info(f'{description} is set')
+        else:
+            logger.info(f'{description} is set to: {config[name]}')
+
+    return config
+
+
+def set_log_level(environ: Mapping[str, str] = os.environ) -> int:
+    """Set the log level from NAVI_DEBUG
+
+    :param environ: The environment to read, defaults to os.environ
+    :return: The debug level, 0 to 3
+    :rtype: int
+    """
+
+    try:
+        log_level = int(environ.get('NAVI_DEBUG', 0))
+    except ValueError:
+        log_level = 0
+
+    if log_level == 1:
+        # Info messages and higher
+        logger.setLevel(logging.INFO)
+        logger.info('Log level set to INFO')
+
+    elif log_level in (2, 3):
+        # 2: Debug with request and response interceptors
+        # 3: Debug with request / response interceptors and Web GUI
+        logger.setLevel(logging.DEBUG)
+        logger.debug('Log level set to DEBUG')
+
+    else:
+        # Warnings and higher, also used for invalid values
+        log_level = 0
+        logger.setLevel(logging.WARNING)
+        logger.warning('Log level set to WARNING')
+
+    return log_level
 
 
 #
@@ -222,7 +135,7 @@ class LaunchRequestHandler(AbstractRequestHandler):
         logger.debug('In LaunchRequestHandler')
 
         connection.ping()
-        speech = sanitise_speech_output('Ready!')
+        speech = get_speech(handler_input, 'launch')
 
         handler_input.response_builder.speak(speech).ask(speech)
         return handler_input.response_builder.response
@@ -246,8 +159,11 @@ class CheckAudioInterfaceHandler(AbstractRequestHandler):
     def handle(self, handler_input: HandlerInput) -> Response:
         logger.debug('In CheckAudioInterfaceHandler')
 
-        _ = handler_input.attributes_manager.request_attributes['_']
-        handler_input.response_builder.speak('This device is not supported').set_should_end_session(True)
+        logger.warning('The request does not list the AudioPlayer interface: either the device cannot play audio '
+                       'or Audio Player is not enabled under Interfaces in the Alexa developer console')
+
+        text = get_speech(handler_input, 'device_not_supported')
+        handler_input.response_builder.speak(text).set_should_end_session(True)
 
         return handler_input.response_builder.response
 
@@ -279,7 +195,7 @@ class HelpHandler(AbstractRequestHandler):
     def handle(self, handler_input: HandlerInput) -> Response:
         logger.debug('In HelpHandler')
 
-        text = sanitise_speech_output('AskNavidrome lets you interact with media servers that offer a Subsonic compatible A.P.I.')
+        text = get_speech(handler_input, 'help')
         handler_input.response_builder.speak(text)
 
         return handler_input.response_builder.response
@@ -311,7 +227,7 @@ class NaviSonicPlayMusicByArtist(AbstractRequestHandler):
         artist_lookup = connection.search_artist(artist.value)
 
         if artist_lookup is None:
-            text = sanitise_speech_output(f"I couldn't find the artist {artist.value} in the collection.")
+            text = get_speech(handler_input, 'artist_not_found', artist=artist.value)
             handler_input.response_builder.speak(text).ask(text)
 
             return handler_input.response_builder.response
@@ -328,7 +244,7 @@ class NaviSonicPlayMusicByArtist(AbstractRequestHandler):
             backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
             backgroundProcess.start()  # Start the additional thread
 
-            speech = sanitise_speech_output(f'Playing music by: {artist.value}')
+            speech = get_speech(handler_input, 'playing_artist', artist=artist.value)
             logger.info(speech)
 
             card = {'title': 'AskNavidrome',
@@ -371,7 +287,7 @@ class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
             artist_lookup = connection.search_artist(artist.value)
 
             if artist_lookup is None:
-                text = sanitise_speech_output(f"I couldn't find the artist {artist.value} in the collection.")
+                text = get_speech(handler_input, 'artist_not_found', artist=artist.value)
                 handler_input.response_builder.speak(text).ask(text)
 
                 return handler_input.response_builder.response
@@ -384,7 +300,7 @@ class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
                 result = [album_result for album_result in artist_album_lookup if album_result.get('name').lower() == album.value.lower()]
 
                 if not result:
-                    text = sanitise_speech_output(f"I couldn't find an album called {album.value} by {artist.value} in the collection.")
+                    text = get_speech(handler_input, 'album_by_artist_not_found', album=album.value, artist=artist.value)
                     handler_input.response_builder.speak(text).ask(text)
 
                     return handler_input.response_builder.response
@@ -398,7 +314,7 @@ class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
                 backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
                 backgroundProcess.start()  # Start the additional thread
 
-                speech = sanitise_speech_output(f'Playing {album.value} by: {artist.value}')
+                speech = get_speech(handler_input, 'playing_album_by_artist', album=album.value, artist=artist.value)
                 logger.info(speech)
                 card = {'title': 'AskNavidrome',
                         'text': speech
@@ -414,7 +330,7 @@ class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
             result = connection.search_album(album.value)
 
             if result is None:
-                text = sanitise_speech_output(f"I couldn't find the album {album.value} in the collection.")
+                text = get_speech(handler_input, 'album_not_found', album=album.value)
                 handler_input.response_builder.speak(text).ask(text)
 
                 return handler_input.response_builder.response
@@ -428,7 +344,7 @@ class NaviSonicPlayAlbumByArtist(AbstractRequestHandler):
                 backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
                 backgroundProcess.start()  # Start the additional thread
 
-                speech = sanitise_speech_output(f'Playing {album.value}')
+                speech = get_speech(handler_input, 'playing_album', album=album.value)
                 logger.info(speech)
                 card = {'title': 'AskNavidrome',
                         'text': speech
@@ -461,7 +377,7 @@ class NaviSonicPlaySongByArtist(AbstractRequestHandler):
         artist_lookup = connection.search_artist(artist.value)
 
         if artist_lookup is None:
-            text = sanitise_speech_output(f"I couldn't find the artist {artist.value} in the collection.")
+            text = get_speech(handler_input, 'artist_not_found', artist=artist.value)
             handler_input.response_builder.speak(text).ask(text)
 
             return handler_input.response_builder.response
@@ -476,7 +392,7 @@ class NaviSonicPlaySongByArtist(AbstractRequestHandler):
             song_dets = [item.get('id') for item in song_list if item.get('artistId') == artist_id]
 
             if not song_dets:
-                text = sanitise_speech_output(f"I couldn't find a song called {song.value} by {artist.value} in the collection.")
+                text = get_speech(handler_input, 'song_not_found', song=song.value, artist=artist.value)
                 handler_input.response_builder.speak(text).ask(text)
 
                 return handler_input.response_builder.response
@@ -484,7 +400,7 @@ class NaviSonicPlaySongByArtist(AbstractRequestHandler):
             play_queue.clear()
             controller.enqueue_songs(connection, play_queue, song_dets)
 
-            speech = sanitise_speech_output(f'Playing {song.value} by {artist.value}')
+            speech = get_speech(handler_input, 'playing_song', song=song.value, artist=artist.value)
             logger.info(speech)
             card = {'title': 'AskNavidrome',
                     'text': speech
@@ -520,7 +436,7 @@ class NaviSonicPlayPlaylist(AbstractRequestHandler):
         playlist_id = connection.search_playlist(playlist.value)
 
         if playlist_id is None:
-            text = sanitise_speech_output("I couldn't find the playlist " + str(playlist.value) + ' in the collection.')
+            text = get_speech(handler_input, 'playlist_not_found', playlist=playlist.value)
             handler_input.response_builder.speak(text).ask(text)
 
             return handler_input.response_builder.response
@@ -534,7 +450,7 @@ class NaviSonicPlayPlaylist(AbstractRequestHandler):
             backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
             backgroundProcess.start()  # Start the additional thread
 
-            speech = sanitise_speech_output('Playing playlist ' + str(playlist.value))
+            speech = get_speech(handler_input, 'playing_playlist', playlist=playlist.value)
             logger.info(speech)
             card = {'title': 'AskNavidrome',
                     'text': speech
@@ -569,7 +485,7 @@ class NaviSonicPlayMusicByGenre(AbstractRequestHandler):
         song_id_list = connection.build_song_list_from_genre(genre.value, min_song_count)
 
         if song_id_list is None:
-            text = sanitise_speech_output(f"I couldn't find any {genre.value} songs in the collection.")
+            text = get_speech(handler_input, 'genre_not_found', genre=genre.value)
             handler_input.response_builder.speak(text).ask(text)
 
             return handler_input.response_builder.response
@@ -583,7 +499,7 @@ class NaviSonicPlayMusicByGenre(AbstractRequestHandler):
             backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
             backgroundProcess.start()  # Start the additional thread
 
-            speech = sanitise_speech_output(f'Playing {genre.value} music')
+            speech = get_speech(handler_input, 'playing_genre', genre=genre.value)
             logger.info(speech)
             card = {'title': 'AskNavidrome',
                     'text': speech
@@ -615,7 +531,7 @@ class NaviSonicPlayMusicRandom(AbstractRequestHandler):
         song_id_list = connection.build_random_song_list(min_song_count)
 
         if song_id_list is None:
-            text = sanitise_speech_output("I couldn't find any songs in the collection.")
+            text = get_speech(handler_input, 'no_songs')
             handler_input.response_builder.speak(text).ask(text)
 
             return handler_input.response_builder.response
@@ -629,7 +545,7 @@ class NaviSonicPlayMusicRandom(AbstractRequestHandler):
             backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
             backgroundProcess.start()  # Start the additional thread
 
-            speech = sanitise_speech_output('Playing random music')
+            speech = get_speech(handler_input, 'playing_random')
             logger.info(speech)
             card = {'title': 'AskNavidrome',
                     'text': speech
@@ -661,7 +577,7 @@ class NaviSonicPlayFavouriteSongs(AbstractRequestHandler):
         song_id_list = connection.build_song_list_from_favourites()
 
         if song_id_list is None:
-            text = sanitise_speech_output("You don't have any favourite songs in the collection.")
+            text = get_speech(handler_input, 'no_favourites')
             handler_input.response_builder.speak(text).ask(text)
 
             return handler_input.response_builder.response
@@ -675,7 +591,7 @@ class NaviSonicPlayFavouriteSongs(AbstractRequestHandler):
             backgroundProcess = Process(target=queue_worker_thread, args=(connection, play_queue, song_id_list[2:]))  # Create a thread to enqueue the remaining tracks
             backgroundProcess.start()  # Start the additional thread
 
-            speech = sanitise_speech_output('Playing your favourite tracks.')
+            speech = get_speech(handler_input, 'playing_favourites')
             logger.info(speech)
             card = {'title': 'AskNavidrome',
                     'text': speech
@@ -717,11 +633,8 @@ class NaviSonicSongDetails(AbstractRequestHandler):
 
         current_track = play_queue.get_current_track()
 
-        title = sanitise_speech_output(current_track.title)
-        artist = sanitise_speech_output(current_track.artist)
-        album = sanitise_speech_output(current_track.album)
-
-        text = f'This is {title} by {artist}, from the album {album}'
+        text = get_speech(handler_input, 'song_details',
+                          title=current_track.title, artist=current_track.artist, album=current_track.album)
         handler_input.response_builder.speak(text)
 
         return handler_input.response_builder.response
@@ -989,7 +902,7 @@ class SystemExceptionHandler(AbstractExceptionHandler):
         if get_request_type(handler_input) == 'IntentRequest':
             logger.error(f'Intent Name Was: {get_intent_name(handler_input)}')
 
-        speech = sanitise_speech_output("Sorry, I didn't get that. Can you please say it again!!")
+        speech = get_speech(handler_input, 'not_understood')
         handler_input.response_builder.speak(speech).ask(speech)
 
         return handler_input.response_builder.response
@@ -1015,7 +928,7 @@ class GeneralExceptionHandler(AbstractExceptionHandler):
         if get_request_type(handler_input) == 'IntentRequest':
             logger.error(f'Intent Name Was: {get_intent_name(handler_input)}')
 
-        speech = sanitise_speech_output("Sorry, I didn't get that. Can you please say it again!!")
+        speech = get_speech(handler_input, 'not_understood')
         handler_input.response_builder.speak(speech).ask(speech)
 
         return handler_input.response_builder.response
@@ -1050,7 +963,7 @@ class LoggingResponseInterceptor(AbstractResponseInterceptor):
 #
 
 
-def sanitise_speech_output(speech_string: str) -> str:
+def sanitise_speech_output(speech_string: str, and_word: str = 'and') -> str:
     """Sanitise speech output inline with the SSML standard
 
     Speech Synthesis Markup Language (SSML) has certain ASCII characters that are
@@ -1058,28 +971,45 @@ def sanitise_speech_output(speech_string: str) -> str:
 
     :param speech_string: The string to process
     :type speech_string: str
+    :param and_word: The word that replaces &, / and \\, defaults to 'and'
+    :type and_word: str
     :return: The processed SSML compliant string
     :rtype: str
     """
 
     logger.debug('In sanitise_speech_output()')
 
-    if '&' in speech_string:
-        speech_string = speech_string.replace('&', 'and')
-    if '/' in speech_string:
-        speech_string = speech_string.replace('/', 'and')
-    if '\\' in speech_string:
-        speech_string = speech_string.replace('\\', 'and')
+    for separator in ('&', '/', '\\'):
+        speech_string = speech_string.replace(separator, f' {and_word} ')
     if '"' in speech_string:
         speech_string = speech_string.replace('"', '')
-    if "'" in speech_string:
-        speech_string = speech_string.replace("'", "")
     if "<" in speech_string:
         speech_string = speech_string.replace('<', '')
     if ">" in speech_string:
         speech_string = speech_string.replace('>', '')
 
-    return speech_string
+    return ' '.join(speech_string.split())
+
+
+def get_speech(handler_input: HandlerInput, key: str, **values: object) -> str:
+    """Build a spoken reply in the language of the request
+
+    :param handler_input: The Amazon Alexa HandlerInput object
+    :type handler_input: HandlerInput
+    :param key: The name of the reply in asknavidrome.strings
+    :type key: str
+    :param values: Values for the placeholders in the reply, they are sanitised for SSML
+    :return: The SSML compliant reply
+    :rtype: str
+    """
+
+    locale = getattr(handler_input.request_envelope.request, 'locale', None)
+    and_word = strings.get_text(locale, 'and')
+    unknown = strings.get_text(locale, 'unknown')
+    safe_values = {name: sanitise_speech_output(str(value) if value is not None and str(value).strip() else unknown, and_word)
+                   for name, value in values.items()}
+
+    return strings.get_text(locale, key, **safe_values)
 
 
 def queue_worker_thread(connection: object, play_queue: object, song_id_list: list) -> None:
@@ -1102,90 +1032,163 @@ def queue_worker_thread(connection: object, play_queue: object, song_id_list: li
     logger.debug('Finished playlist processing!')
 
 
-# Register Intent Handlers
-sb.add_request_handler(LaunchRequestHandler())
-sb.add_request_handler(CheckAudioInterfaceHandler())
-sb.add_request_handler(SkillEventHandler())
-sb.add_request_handler(HelpHandler())
-sb.add_request_handler(NaviSonicPlayMusicByArtist())
-sb.add_request_handler(NaviSonicPlayAlbumByArtist())
-sb.add_request_handler(NaviSonicPlaySongByArtist())
-sb.add_request_handler(NaviSonicPlayPlaylist())
-sb.add_request_handler(NaviSonicPlayFavouriteSongs())
-sb.add_request_handler(NaviSonicPlayMusicByGenre())
-sb.add_request_handler(NaviSonicPlayMusicRandom())
-sb.add_request_handler(NaviSonicRandomiseQueue())
-sb.add_request_handler(NaviSonicSongDetails())
-sb.add_request_handler(NaviSonicStarSong())
-sb.add_request_handler(NaviSonicUnstarSong())
+def view_queue():
+    """View the contents of play_queue.queue
 
-# Register AutoPlayer Handlers
-sb.add_request_handler(PlaybackStartedHandler())
-sb.add_request_handler(PlaybackStoppedHandler())
-sb.add_request_handler(PlaybackNearlyFinishedHandler())
-sb.add_request_handler(PlaybackFinishedHandler())
-sb.add_request_handler(PausePlaybackHandler())
-sb.add_request_handler(NextPlaybackHandler())
-sb.add_request_handler(PreviousPlaybackHandler())
-sb.add_request_handler(ResumePlaybackHandler())
-sb.add_request_handler(PlaybackFailedEventHandler())
+    Creates a tabulated page containing the contents of the play_queue.queue deque.
+    """
+
+    current_track = play_queue.get_current_track()
+
+    return render_template('table.html', title='AskNavidrome - Queued Tracks',
+                           tracks=play_queue.get_current_queue(), current=current_track)
 
 
-# Register Exception Handlers
-sb.add_exception_handler(SystemExceptionHandler())
-sb.add_exception_handler(GeneralExceptionHandler())
+def view_history():
+    """View the contents of play_queue.history
 
-if navidrome_log_level >= 2:
-    # Register Interceptors (log all requests)
-    sb.add_global_request_interceptor(LoggingRequestInterceptor())
-    sb.add_global_response_interceptor(LoggingResponseInterceptor())
+    Creates a tabulated page containing the contents of the play_queue.history deque.
+    """
 
-sa = SkillAdapter(skill=sb.create(), skill_id='test', app=app)
-sa.register(app=app, route='/')
+    current_track = play_queue.get_current_track()
 
-# Enable queue and history diagnostics
-if navidrome_log_level == 3:
-    logger.warning('AskNavidrome debugging has been enabled, this should only be used when testing!')
-    logger.warning('The /buffer, /queue and /history http endpoints are available publicly!')
+    return render_template('table.html', title='AskNavidrome - Track History',
+                           tracks=play_queue.get_history(), current=current_track)
 
-    @app.route('/queue')
-    def view_queue():
-        """View the contents of play_queue.queue
 
-        Creates a tabulated page containing the contents of the play_queue.queue deque.
-        """
+def view_buffer():
+    """View the contents of play_queue.buffer
 
-        current_track = play_queue.get_current_track()
+    Creates a tabulated page containing the contents of the play_queue.buffer deque.
+    """
 
-        return render_template('table.html', title='AskNavidrome - Queued Tracks',
-                               tracks=play_queue.get_current_queue(), current=current_track)
+    current_track = play_queue.get_current_track()
 
-    @app.route('/history')
-    def view_history():
-        """View the contents of play_queue.history
+    return render_template('table.html', title='AskNavidrome - Buffered Tracks',
+                           tracks=play_queue.get_buffer(), current=current_track)
 
-        Creates a tabulated page containing the contents of the play_queue.history deque.
-        """
 
-        current_track = play_queue.get_current_track()
+def build_skill(skill_id: Optional[str] = None, log_requests: bool = False) -> CustomSkill:
+    """Create the skill with every request and exception handler registered
 
-        return render_template('table.html', title='AskNavidrome - Track History',
-                               tracks=play_queue.get_history(), current=current_track)
+    :param skill_id: The Alexa skill ID requests must come from, None accepts any skill
+    :type skill_id: str | None
+    :param log_requests: Log every request and response
+    :type log_requests: bool
+    :return: The skill
+    :rtype: CustomSkill
+    """
 
-    @app.route('/buffer')
-    def view_buffer():
-        """View the contents of play_queue.buffer
+    sb = SkillBuilder()
 
-        Creates a tabulated page containing the contents of the play_queue.buffer deque.
-        """
+    # Set skill ID, this is available on the Alexa Developer Console
+    sb.skill_id = skill_id
 
-        current_track = play_queue.get_current_track()
+    # Register Intent Handlers
+    sb.add_request_handler(LaunchRequestHandler())
+    sb.add_request_handler(SkillEventHandler())
+    sb.add_request_handler(CheckAudioInterfaceHandler())
+    sb.add_request_handler(HelpHandler())
+    sb.add_request_handler(NaviSonicPlayMusicByArtist())
+    sb.add_request_handler(NaviSonicPlayAlbumByArtist())
+    sb.add_request_handler(NaviSonicPlaySongByArtist())
+    sb.add_request_handler(NaviSonicPlayPlaylist())
+    sb.add_request_handler(NaviSonicPlayFavouriteSongs())
+    sb.add_request_handler(NaviSonicPlayMusicByGenre())
+    sb.add_request_handler(NaviSonicPlayMusicRandom())
+    sb.add_request_handler(NaviSonicRandomiseQueue())
+    sb.add_request_handler(NaviSonicSongDetails())
+    sb.add_request_handler(NaviSonicStarSong())
+    sb.add_request_handler(NaviSonicUnstarSong())
 
-        return render_template('table.html', title='AskNavidrome - Buffered Tracks',
-                               tracks=play_queue.get_buffer(), current=current_track)
+    # Register AutoPlayer Handlers
+    sb.add_request_handler(PlaybackStartedHandler())
+    sb.add_request_handler(PlaybackStoppedHandler())
+    sb.add_request_handler(PlaybackNearlyFinishedHandler())
+    sb.add_request_handler(PlaybackFinishedHandler())
+    sb.add_request_handler(PausePlaybackHandler())
+    sb.add_request_handler(NextPlaybackHandler())
+    sb.add_request_handler(PreviousPlaybackHandler())
+    sb.add_request_handler(ResumePlaybackHandler())
+    sb.add_request_handler(PlaybackFailedEventHandler())
+
+    # Register Exception Handlers
+    sb.add_exception_handler(SystemExceptionHandler())
+    sb.add_exception_handler(GeneralExceptionHandler())
+
+    if log_requests:
+        # Register Interceptors (log all requests)
+        sb.add_global_request_interceptor(LoggingRequestInterceptor())
+        sb.add_global_response_interceptor(LoggingResponseInterceptor())
+
+    return sb.create()
+
+
+def create_app() -> Flask:
+    """Configure the web service from the environment and connect to the media server
+
+    :return: The Flask application serving the skill
+    :rtype: Flask
+    :raises NameError: If a required environment variable is missing
+    """
+
+    global connection, play_queue, manager, min_song_count, navidrome_log_level
+
+    logger.info('AskNavidrome 0.10!')
+    logger.debug('Getting configuration from the environment...')
+
+    config = load_config()
+
+    min_song_count = config['NAVI_SONG_COUNT']
+
+    logger.debug('Configuration has been successfully loaded')
+
+    navidrome_log_level = set_log_level()
+
+    # Create a shareable queue than can be updated by multiple threads to enable larger playlists
+    # to be returned in the back ground avoiding the Amazon 8 second timeout
+    BaseManager.register('MediaQueue', queue.MediaQueue)
+    manager = BaseManager()
+    manager.start()
+    play_queue = manager.MediaQueue()
+    logger.debug('MediaQueue object created...')
+
+    # Connect to Navidrome
+    connection = api.SubsonicConnection(config['NAVI_URL'],
+                                        config['NAVI_USER'],
+                                        config['NAVI_PASS'],
+                                        config['NAVI_PORT'],
+                                        config['NAVI_API_PATH'],
+                                        config['NAVI_API_VER'])
+
+    try:
+        connection.ping()
+
+    except Exception:
+        raise RuntimeError('Could not connect to SubSonic API!')
+
+    # Create web service
+    app = Flask(__name__)
+
+    skill = build_skill(config['NAVI_SKILL_ID'], log_requests=navidrome_log_level >= 2)
+    sa = SkillAdapter(skill=skill, skill_id='test', app=app)
+    sa.register(app=app, route='/')
+
+    # Enable queue and history diagnostics
+    if navidrome_log_level == 3:
+        logger.warning('AskNavidrome debugging has been enabled, this should only be used when testing!')
+        logger.warning('The /buffer, /queue and /history http endpoints are available publicly!')
+
+        app.add_url_rule('/queue', view_func=view_queue)
+        app.add_url_rule('/history', view_func=view_history)
+        app.add_url_rule('/buffer', view_func=view_buffer)
+
+    logger.info('AskNavidrome Web Service is ready to start!')
+
+    return app
 
 
 # Run web app by default when file is executed.
 if __name__ == '__main__':
     # Start the web service
-    app.run(host='0.0.0.0')
+    create_app().run(host='0.0.0.0')

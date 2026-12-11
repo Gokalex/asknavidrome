@@ -159,6 +159,7 @@ Creating the AskNavidrome Alexa Skill
       app.  Please do check the locale setting if you have trouble setting up the skill as the Alexa Skill Builder will default to your local locale, but Echo devices
       are set to the US locale by default.  Checking this first will save you a few hours of troubleshooting!
 
+     If your Echo devices use different languages, pick one of them here and add the others later (see *Upload the intents*).
    - Set sync locales to *No*
    - Choose *Custom* as the model.
    - Choose *Provision your own* as the hosting method for backend resources.
@@ -181,15 +182,28 @@ Creating the AskNavidrome Alexa Skill
       :align: center
       :alt: Skill Creation Step 3
 
+   The interaction models are in the **models** folder, one file per locale:
+
+   - **models/en-US.json**: English (US), also suitable for en-CA.
+   - **models/en-GB.json**: English (UK), also suitable for en-AU and en-IN.
+   - **models/it-IT.json**: Italian.
+
+   - Select the locale in the language drop-down at the top of the developer console.
    - Click *Interaction Model*, then *JSON Editor*
-   - Delete everything that is currently in the editor and paste in the contents of **alexa.json**
+   - Delete everything that is currently in the editor and paste in the contents of the model for that locale,
+     or drag the file onto the editor.
    - Click *Save Model*
+
+   To support more than one language, add each locale with the language drop-down (*Language settings*, *Add new language*,
+   without syncing it to the primary locale) and repeat these steps for it.  Every locale has its own interaction model,
+   playlist names, invocation name and build, but they all share the same endpoint and web service.  The web service answers
+   in Italian when the request comes from an ``it-*`` locale and in English for every other locale.
 
 #. Configure playlists
 
    To be able to play your playlists you must add the name of each playlist to the *playlist_names* slot type.  
    You will need to maintain the list and add additional playlist names as you create them to allow them to
-   be played via the AskNavisonic skill.
+   be played via the AskNavisonic skill.  The list is kept per locale, so update it in every locale you use.
 
    .. image:: resources/create_skill_4.png
       :width: 800
@@ -247,6 +261,9 @@ Creating the AskNavidrome Alexa Skill
       :alt: Skill Creation Step 7
 
    - Click *Invocations*, *Skill Invocation Name*.
+   - The models ship with the placeholder invocation name **navisonic**.  Replace it with the name you want to say to
+     start the skill, for example *Alexa, ask <invocation name> to play the Rock Songs playlist*.  The name is chosen per
+     installation and per locale, so each language can use a name that sounds natural in it.
    - Click *Save Model*.
    - Click *Build Model*, the process will take a few minutes.
 
@@ -371,7 +388,33 @@ information to run:
 | NAVI_API_VER         | The version of the Subsonic API in use                         | 1.16.1                                               |
 +----------------------+----------------------------------------------------------------+------------------------------------------------------+
 | NAVI_DEBUG           | Enable debugging, by setting this variable to 1, or 3.         | 1                                                    |
+|                      | Optional, 0 is used when it is not set.                        |                                                      |
 +----------------------+----------------------------------------------------------------+------------------------------------------------------+
+
+Languages
+~~~~~~~~~
+
+The spoken replies follow the locale of each request: Italian for ``it-*`` locales, English for every other locale.
+All replies are in ``skill/asknavidrome/strings.py``.  To add a language, add a table with the same keys to that file,
+map its locales in ``language_for()``, and add an interaction model for the locale in the **models** folder.
+
+Development
+~~~~~~~~~~~
+
+``scripts/check.sh`` runs the local checks: it byte-compiles the skill, validates every interaction model in **models**
+and runs the unit tests in **tests** against a fake Subsonic server, so it never contacts a media server or Amazon.
+The first run creates a virtual environment in ``~/.cache/asknavidrome-venv`` (or ``$XDG_CACHE_HOME/asknavidrome-venv``,
+``ASKNAVIDROME_VENV`` overrides it) and installs ``skill/requirements-docker.txt``, which is reinstalled when it changes.
+
+.. code-block:: bash
+
+   scripts/check.sh
+
+To run the checks before every ``git push``, enable the hook shipped in **.githooks** once per clone:
+
+.. code-block:: bash
+
+   git config core.hooksPath .githooks
 
 Tips & Tricks
 *************
@@ -402,6 +445,10 @@ Troubleshooting and debugging Alexa skills can be a little frustrating, here are
    Very little can go wrong with this, but here is a list of things to check:
 
    * Does the locale of the skill match the locale on your Echo device?  If this is mismatched it looks like nothing happens when you try to invoke the skill.
+   * Does the skill answer *This device is not supported* (in Italian: *Questo dispositivo non può riprodurre musica con questa skill*)
+     to every request?  The request did not list the Audio Player interface:
+     check that *Audio Player* is still enabled under *Interfaces* in the developer console (editing the JSON model can turn it off),
+     then build the model again.
    * Is the endpoint set correctly?  The endpoint is the URL to the web service, if the skill cannot communicate with the web service check this first.
      you must ensure that the URL is https and the certificate is compatible with Amazon services.
    * If an intent does not work, you might need to add an additional phrase to the intent in the developer console.  The included phrases work for me, you might
@@ -541,6 +588,12 @@ AskNavidrome media queue
 AskNavidrome subsonic API
 -------------------------
 .. autoclass:: asknavidrome.subsonic_api.SubsonicConnection
+   :members:
+   :undoc-members:
+
+AskNavidrome strings
+--------------------
+.. automodule:: asknavidrome.strings
    :members:
    :undoc-members:
 

@@ -1,0 +1,277 @@
+{
+    "interactionModel": {
+        "languageModel": {
+            "invocationName": "navisonic",
+            "intents": [
+                {
+                    "name": "AMAZON.CancelIntent",
+                    "samples": []
+                },
+                {
+                    "name": "AMAZON.HelpIntent",
+                    "samples": []
+                },
+                {
+                    "name": "AMAZON.StopIntent",
+                    "samples": []
+                },
+                {
+                    "name": "AMAZON.NavigateHomeIntent",
+                    "samples": []
+                },
+                {
+                    "name": "AMAZON.FallbackIntent",
+                    "samples": []
+                },
+                {
+                    "name": "AMAZON.PauseIntent",
+                    "samples": []
+                },
+                {
+                    "name": "AMAZON.ResumeIntent",
+                    "samples": []
+                },
+                {
+                    "name": "NaviSonicPlayMusicByArtist",
+                    "slots": [
+                        {
+                            "name": "artist",
+                            "type": "AMAZON.Artist"
+                        }
+                    ],
+                    "samples": [
+                        "riproduci musica di {artist}",
+                        "riproduci canzoni di {artist}",
+                        "riproduci brani di {artist}",
+                        "riproduci l'artista {artist}",
+                        "metti musica di {artist}",
+                        "metti canzoni di {artist}",
+                        "metti qualcosa di {artist}",
+                        "metti l'artista {artist}",
+                        "suona qualcosa di {artist}",
+                        "suona musica di {artist}",
+                        "fammi sentire qualcosa di {artist}",
+                        "fammi sentire musica di {artist}",
+                        "fammi ascoltare qualcosa di {artist}",
+                        "fammi ascoltare la musica di {artist}"
+                    ]
+                },
+                {
+                    "name": "AMAZON.NextIntent",
+                    "samples": []
+                },
+                {
+                    "name": "AMAZON.PreviousIntent",
+                    "samples": []
+                },
+                {
+                    "name": "NaviSonicPlayAlbumByArtist",
+                    "slots": [
+                        {
+                            "name": "album",
+                            "type": "AMAZON.MusicAlbum"
+                        },
+                        {
+                            "name": "artist",
+                            "type": "AMAZON.Artist"
+                        }
+                    ],
+                    "samples": [
+                        "riproduci l'album {album}",
+                        "metti l'album {album}",
+                        "suona l'album {album}",
+                        "fammi sentire l'album {album}",
+                        "fammi ascoltare l'album {album}",
+                        "riproduci il disco {album}",
+                        "metti il disco {album}",
+                        "riproduci l'album {album} di {artist}",
+                        "metti l'album {album} di {artist}",
+                        "suona l'album {album} di {artist}",
+                        "fammi sentire l'album {album} di {artist}",
+                        "riproduci il disco {album} di {artist}",
+                        "metti il disco {album} di {artist}",
+                        "riproduci l'album {album} dei {artist}",
+                        "metti l'album {album} dei {artist}"
+                    ]
+                },
+                {
+                    "name": "NaviSonicPlayPlaylist",
+                    "slots": [
+                        {
+                            "name": "playlist",
+                            "type": "playlist_names"
+                        }
+                    ],
+                    "samples": [
+                        "riproduci la playlist {playlist}",
+                        "metti la playlist {playlist}",
+                        "suona la playlist {playlist}",
+                        "fammi sentire la playlist {playlist}",
+                        "fammi ascoltare la playlist {playlist}",
+                        "avvia la playlist {playlist}",
+                        "fai partire la playlist {playlist}",
+                        "riproduci la mia playlist {playlist}",
+                        "metti la mia playlist {playlist}"
+                    ]
+                },
+                {
+                    "name": "NaviSonicSongDetails",
+                    "slots": [],
+                    "samples": [
+                        "cosa sta suonando",
+                        "cosa sto ascoltando",
+                        "cos'è questa canzone",
+                        "che canzone è questa",
+                        "che canzone è",
+                        "come si chiama questa canzone",
+                        "chi canta",
+                        "chi sta cantando",
+                        "chi canta questa canzone",
+                        "di chi è questa canzone",
+                        "chi è l'artista",
+                        "che gruppo è",
+                        "che album è",
+                        "di che album è questa canzone",
+                        "da quale album viene questa canzone"
+                    ]
+                },
+                {
+                    "name": "NaviSonicStarSong",
+                    "slots": [],
+                    "samples": [
+                        "aggiungi questa canzone ai preferiti",
+                        "aggiungi questo brano ai preferiti",
+                        "metti questa canzone nei preferiti",
+                        "salva questa canzone nei preferiti",
+                        "segna questa canzone come preferita",
+                        "mi piace questa canzone",
+                        "metti una stella a questa canzone"
+                    ]
+                },
+                {
+                    "name": "NaviSonicUnstarSong",
+                    "slots": [],
+                    "samples": [
+                        "togli questa canzone dai preferiti",
+                        "rimuovi questa canzone dai preferiti",
+                        "rimuovi questo brano dai preferiti",
+                        "elimina questa canzone dai preferiti",
+                        "non mi piace questa canzone",
+                        "togli la stella a questa canzone"
+                    ]
+                },
+                {
+                    "name": "NaviSonicPlaySongByArtist",
+                    "slots": [
+                        {
+                            "name": "song",
+                            "type": "AMAZON.MusicRecording"
+                        },
+                        {
+                            "name": "artist",
+                            "type": "AMAZON.Artist"
+                        }
+                    ],
+                    "samples": [
+                        "riproduci {song} di {artist}",
+                        "metti {song} di {artist}",
+                        "suona {song} di {artist}",
+                        "fammi sentire {song} di {artist}",
+                        "fammi ascoltare {song} di {artist}",
+                        "riproduci la canzone {song} di {artist}",
+                        "metti la canzone {song} di {artist}",
+                        "riproduci il brano {song} di {artist}",
+                        "metti il brano {song} di {artist}",
+                        "fammi sentire la canzone {song} di {artist}",
+                        "riproduci {song} dei {artist}",
+                        "metti {song} dei {artist}",
+                        "riproduci la canzone {song} del gruppo {artist}"
+                    ]
+                },
+                {
+                    "name": "NaviSonicPlayFavouriteSongs",
+                    "slots": [],
+                    "samples": [
+                        "riproduci i miei preferiti",
+                        "metti i miei preferiti",
+                        "suona i miei preferiti",
+                        "fammi sentire i miei preferiti",
+                        "riproduci le mie canzoni preferite",
+                        "metti le mie canzoni preferite",
+                        "riproduci i miei brani preferiti",
+                        "metti i miei brani preferiti",
+                        "riproduci i brani con la stella"
+                    ]
+                },
+                {
+                    "name": "NaviSonicPlayMusicByGenre",
+                    "slots": [
+                        {
+                            "name": "genre",
+                            "type": "AMAZON.Genre"
+                        }
+                    ],
+                    "samples": [
+                        "riproduci musica {genre}",
+                        "metti musica {genre}",
+                        "suona musica {genre}",
+                        "fammi sentire musica {genre}",
+                        "riproduci canzoni {genre}",
+                        "metti canzoni {genre}",
+                        "riproduci il genere {genre}",
+                        "metti il genere {genre}",
+                        "metti musica del genere {genre}"
+                    ]
+                },
+                {
+                    "name": "NaviSonicPlayMusicRandom",
+                    "slots": [],
+                    "samples": [
+                        "riproduci musica casuale",
+                        "metti musica casuale",
+                        "metti musica a caso",
+                        "riproduci brani a caso",
+                        "riproduci canzoni a caso",
+                        "metti qualcosa a caso",
+                        "suona qualcosa",
+                        "fammi sentire qualcosa",
+                        "metti un mix di canzoni"
+                    ]
+                },
+                {
+                    "name": "NaviSonicRandomiseQueue",
+                    "slots": [],
+                    "samples": [
+                        "mescola la coda",
+                        "mescola",
+                        "mescola i brani",
+                        "metti in ordine casuale",
+                        "riproduci in ordine casuale"
+                    ]
+                }
+            ],
+            "types": [
+                {
+                    "name": "playlist_names",
+                    "values": [
+                        {
+                            "name": {
+                                "value": "Musica di sottofondo"
+                            }
+                        },
+                        {
+                            "name": {
+                                "value": "Canzoni rock"
+                            }
+                        },
+                        {
+                            "name": {
+                                "value": "Musica per lavorare"
+                            }
+                        }
+                    ]
+                }
+            ]
+        }
+    }
+}

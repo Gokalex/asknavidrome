@@ -32,17 +32,7 @@ jobs:
           rm -rf sphinx/_build
 
       - name: Generate documentation
-        run: >
-          NAVI_SKILL_ID=${{ secrets.ALEXA_SKILL_ID }}
-          NAVI_SONG_COUNT=50
-          NAVI_URL=${{ secrets.NAVIDROME_URL }}
-          NAVI_USER=${{ secrets.NAVIDROME_USER }}
-          NAVI_PASS=${{ secrets.NAVIDROME_PASSWORD }}
-          NAVI_PORT=443
-          NAVI_API_PATH=/rest
-          NAVI_API_VER=1.16.1
-          NAVI_DEBUG=1
-          make -C sphinx html
+        run: make -C sphinx html
 
       - name: Prepare documentation directory and insert files
         run: |
